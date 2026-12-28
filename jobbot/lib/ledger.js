@@ -6,15 +6,17 @@ const keyOf = (job) => `${norm(job.company)}|${norm(job.title)}`;
 const localDay = (t) => new Date(t).toLocaleDateString('en-CA');
 
 class Ledger {
-  constructor(file, now = Date.now) {
+  // earlier: applications you made before using the bot, as { company, title, appliedAt }.
+  constructor(file, now = Date.now, earlier = []) {
     this.file = file;
     this.now = now;
+    this.earlier = earlier.map((e) => ({ key: keyOf(e), at: Date.parse(e.appliedAt), status: 'manual' }));
     this.rows = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   }
   // "submitting" and "unconfirmed" count too: a crash must never cause a double application.
   // A job that stopped at a human check was not sent, so you may retry it by link.
   recentlyApplied(job, days, byLink = false) {
-    return this.rows.some((r) => !(byLink && r.status === 'needs-human') && r.key === keyOf(job) && this.now() - r.at < days * DAY);
+    return [...this.rows, ...this.earlier].some((r) => !(byLink && r.status === 'needs-human') && r.key === keyOf(job) && this.now() - r.at < days * DAY);
   }
   countToday() {
     return this.rows.filter((r) => !['manual', 'needs-human'].includes(r.status) && localDay(r.at) === localDay(this.now())).length;

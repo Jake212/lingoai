@@ -133,6 +133,13 @@ test('logging your own application blocks repeats but not the daily limit', asyn
   assert.ok(l.recentlyApplied(job, 30, true));
   assert.equal(l.countToday(), 0);
 });
+test('earlier applications count toward the 30-day rule', () => {
+  const now = () => Date.parse('2026-12-28T12:00:00Z');
+  const l = new Ledger('/nonexistent', now, [{ company: 'Acme', title: 'Ops Lead', appliedAt: '2026-12-10T00:00:00Z' }, { company: 'Acme', title: 'Old Job', appliedAt: '2026-11-01T00:00:00Z' }]);
+  assert.ok(l.recentlyApplied({ company: 'Acme', title: 'Ops Lead' }, 30, true));
+  assert.ok(!l.recentlyApplied({ company: 'Acme', title: 'Old Job' }, 30));
+  assert.equal(l.countToday(), 0);
+});
 test('30-day rule', () => {
   let now = Date.parse('2026-12-01T12:00:00Z');
   const l = new Ledger(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'l.json'), () => now);

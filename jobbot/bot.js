@@ -139,10 +139,12 @@ async function main() {
       printer ??= await chromium.launch(); // PDFs need a hidden browser, even with --show
       return writeLetter(printer, { job, family, content: read(letters), profile: read(path.join(dir, 'profile.json')), dir: path.join(dir, 'letters') });
     });
+    const earlierFile = path.join(dir, 'applied-earlier.json');
+    const earlier = fs.existsSync(earlierFile) ? read(earlierFile) : [];
     const submit = process.argv.includes('--submit');
     const out = await run({
       cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
-      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir, makeLetter, humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
+      ledger: new Ledger(path.join(dir, 'ledger.json'), Date.now, earlier), sources: require('./lib/sources'), submit, dir, makeLetter, humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
       launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
     await printer?.close();
