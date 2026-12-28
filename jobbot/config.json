@@ -3,9 +3,11 @@
   "reapplyAfterDays": 30,
   "maxPerCompanyPerRun": 2,
   "maxSnagsPerRun": 20,
-  "minAnnual": 130000,
+  "minAnnual": 120000,
+  "minAnnualTop": 130000,
+  "relocateAbove": 180000,
   "minHourly": 70,
-  "usdPer": { "USD": 1 },
+  "usdPer": { "USD": 1, "EUR": 1.08, "GBP": 1.31 },
   "excludeCompanies": ["stripe"],
   "greenhouseBoards": ["affirm", "anthropic", "betterment", "brex", "carta", "chime", "coinbase", "databricks", "datadog", "figma", "gusto", "justworks", "mercury", "monzo", "n26", "robinhood", "sofi", "toast"]
 }

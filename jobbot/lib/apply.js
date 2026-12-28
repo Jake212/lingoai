@@ -98,7 +98,8 @@ async function applyTo(browser, opts, beforeSubmit) {
     // Text typed before the page finishes loading gets wiped.
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     await fillForm(page, opts);
-    await page.waitForFunction((name) => document.body.innerText.includes(name) || [...document.querySelectorAll('input[type=file]')].some((e) => e.files.length),
+    await page.waitForFunction((name) => document.body.innerText.includes(name) || [...document.querySelectorAll('input[type=file]')].some((e) => e.files.length)
+      || [...document.querySelectorAll('.file-upload')].some((g) => /resume|cv/i.test(g.innerText) && !g.querySelector('[role=progressbar], input[type=file]')),
       path.basename(opts.resumePath), { timeout: 20000 }).catch(() => { throw new Snag('the resume upload did not finish'); });
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     const submit = page.getByRole('button', { name: /submit( application)?/i });

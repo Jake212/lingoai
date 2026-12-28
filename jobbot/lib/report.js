@@ -4,6 +4,7 @@ const section = (title, rows) => (rows.length ? `${title}\n${rows.map(line).join
 function render(r) {
   return `${r.submit ? `Applied to ${r.applied.length} job(s) this run. Daily limit: ${r.limit}.` : 'Preview only. Nothing was submitted.'}\n\n`
     + section('APPLIED', r.applied) + section('WOULD APPLY', r.planned) + section('SNAGS: NEED YOU', r.snags)
+    + section('SKIPPED (too many office days)', r.skipped)
     + section('BUILT IN NYC LEADS (apply by hand)', r.leads)
     + section('GOOD FIT, SALARY NOT LISTED (not applied)', r.unlisted.slice(0, 15))
     + (r.errors.length ? `SOURCE PROBLEMS\n${r.errors.map((e) => `- ${e}`).join('\n')}\n` : '');

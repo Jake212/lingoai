@@ -34,6 +34,8 @@ This repository is public. Everything personal goes in `private/`, which git ign
     npm run apply              # really applies
     npm run apply -- --show    # really applies, with the browser visible
 
+Watch the first real run with `--show`, and check that confirmation emails arrive, before scheduling it.
+
 To run daily at 9:10 on a Mac or Linux, add this with `crontab -e` (use the path `which node` prints).
 The computer must be awake at that time.
 
@@ -55,9 +57,12 @@ so keep them specific, especially for legal agreements and certifications.
 
 ## Rules it follows
 
-- US work authorization answers are used only for US jobs. Other countries become snags.
+- For US jobs it states US citizenship: authorized, no sponsorship. For European jobs it says
+  sponsorship is needed.
 - Gender, veteran status and similar questions get "decline to answer".
 - CAPTCHAs and emailed codes are left to you.
 - If a submission can't be confirmed, it counts toward both limits, so it is never sent twice.
-- Pay must start at $130,000 a year or $70 an hour. Jobs in other currencies are listed but not applied
-  to until you add a rate under `usdPer` in `config.json`.
+- Pay ranges must start at $120,000 or more and reach $130,000 (or start at $70 an hour). A job that would
+  mean moving must reach above $180,000. Update the exchange rates under `usdPer` now and then.
+- Jobs that ask for more than `maxOfficeDays` office days a week are skipped.
+- Arbitration, consent, certification and privacy questions are never answered automatically.

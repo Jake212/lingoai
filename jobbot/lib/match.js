@@ -52,17 +52,29 @@ function salaryFromText(text = '') {
   return out;
 }
 
-// Every listed range must start at or above the floor, unless one is labelled New York.
-function salaryCheck(ranges, cfg) {
+// Ranges must start at the floor and reach the target. A New York range wins if one is labelled.
+// Jobs that would mean moving must also reach relocateAbove.
+function salaryCheck(ranges, cfg, location = 'New York') {
   if (!ranges.length) return { ok: false, why: 'salary not listed' };
   const ny = ranges.filter((r) => NY.test(r.label || ''));
   const pool = ny.length ? ny : ranges;
+  const tops = [];
   for (const r of pool) {
     const rate = cfg.usdPer[r.currency];
     if (!rate) return { ok: false, why: `no ${r.currency} exchange rate in config` };
-    if (r.min * rate < (r.unit === 'hour' ? cfg.minHourly : cfg.minAnnual)) return { ok: false, why: 'salary below minimum' };
+    const hourly = r.unit === 'hour';
+    if (r.min * rate < (hourly ? cfg.minHourly : cfg.minAnnual)) return { ok: false, why: 'salary below minimum' };
+    if (!hourly && r.max * rate < cfg.minAnnualTop) return { ok: false, why: 'salary below minimum' };
+    tops.push(r.max * rate * (hourly ? 2080 : 1));
   }
-  return { ok: true };
+  const top = Math.min(...tops);
+  if (needsMove(location) && top <= cfg.relocateAbove) return { ok: false, why: 'salary too low to relocate' };
+  return { ok: true, top };
 }
 
-module.exports = { classify, region, salaryFromText, salaryCheck };
+function needsMove(location) {
+  const where = region(location);
+  return where !== 'NY' && !(where === 'US' && /remote/i.test(location));
+}
+
+module.exports = { classify, region, salaryFromText, salaryCheck, needsMove };

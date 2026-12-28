@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { classify, region, salaryCheck } = require('./lib/match');
 const { Ledger, keyOf } = require('./lib/ledger');
-const { answer } = require('./lib/answers');
+const { answer, officeDays } = require('./lib/answers');
 const { applyTo, Snag } = require('./lib/apply');
 const { pool } = require('./lib/sources');
 const { render, email } = require('./lib/report');
@@ -15,7 +15,7 @@ function pickResume(profile, wanted) {
 }
 
 async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
-  const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], errors: [] };
+  const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
   const boards = await pool(cfg.greenhouseBoards, (b) => sources.greenhouse(b));
   const jobs = boards.flatMap((r, i) => {
     if (r.status === 'fulfilled') return r.value;
@@ -25,7 +25,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
   if (sources.builtin) {
     try {
       const found = await sources.builtin((title) => classify({ title }));
-      out.leads = found.filter((j) => classify(j) && region(j.location) && !cfg.excludeCompanies.includes(j.company.toLowerCase()) && salaryCheck(j.ranges, cfg).ok)
+      out.leads = found.filter((j) => classify(j) && region(j.location) && !cfg.excludeCompanies.includes(j.company.toLowerCase()) && salaryCheck(j.ranges, cfg, j.location).ok)
         .map((job) => ({ job, resume: pickResume(profile, classify(job).resume).name }));
     } catch (e) { out.errors.push(`Built In NYC: ${e.message}`); }
   }
@@ -42,6 +42,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
   fits.sort((a, b) => b.score - a.score);
 
   const perCompany = {};
+  const waiting = []; // never opened, so they don't use up any limit
   let browser;
   try {
     for (const f of fits) {
@@ -49,14 +50,25 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
       if (used >= cfg.dailyLimit || out.snags.length >= cfg.maxSnagsPerRun) break;
       if ((perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
       let pay;
-      try { pay = salaryCheck(await sources.salaryOf(f.job), cfg); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
+      try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
       if (!pay.ok) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
+      f.job.payTop = pay.top;
+      f.job.remote = f.job.region === 'US' && /remote/i.test(f.job.location);
       const cv = pickResume(profile, f.resume);
       const entry = { job: f.job, resume: cv.name, why: cv.why };
-      perCompany[f.job.company] = (perCompany[f.job.company] || 0) + 1;
       let open = [];
-      try { open = (await sources.requiredQuestions?.(f.job) || []).filter((q) => !answer(q, profile, f.job)); } catch { /* the form itself is checked again before submitting */ }
-      if (open.length) { out.snags.push({ ...entry, why: `needs your answer: ${open.join(' | ')}` }); continue; }
+      let days = 0;
+      try {
+        const asked = await sources.requiredQuestions?.(f.job) || [];
+        open = asked.filter((q) => !answer(q, profile, f.job));
+        days = Math.max(0, ...asked.map(officeDays));
+      } catch { /* the form itself is checked again before submitting */ }
+      if (profile.maxOfficeDays && days > profile.maxOfficeDays) {
+        out.skipped.push({ ...entry, why: `wants ${days} office days a week` });
+        continue;
+      }
+      if (open.length) { waiting.push({ ...entry, open: open.length, why: `needs your answer: ${open.join(' | ')}` }); continue; }
+      perCompany[f.job.company] = (perCompany[f.job.company] || 0) + 1;
       if (!submit) { out.planned.push(entry); continue; }
       let row;
       try {
@@ -71,6 +83,8 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
       }
     }
   } finally { await browser?.close(); }
+  // Closest to ready first.
+  out.snags.push(...waiting.sort((a, b) => a.open - b.open).slice(0, cfg.maxSnagsPerRun));
   return out;
 }
 

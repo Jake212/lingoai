@@ -9,7 +9,7 @@ const { answer } = require('../lib/answers');
 const { Ledger } = require('../lib/ledger');
 const { run } = require('../bot');
 
-const cfg = { dailyLimit: 7, reapplyAfterDays: 30, maxPerCompanyPerRun: 99, maxSnagsPerRun: 20, minAnnual: 130000, minHourly: 70, usdPer: { USD: 1 }, excludeCompanies: ['stripe'], greenhouseBoards: ['x'] };
+const cfg = { dailyLimit: 7, reapplyAfterDays: 30, maxPerCompanyPerRun: 99, maxSnagsPerRun: 20, minAnnual: 120000, minAnnualTop: 130000, relocateAbove: 180000, minHourly: 70, usdPer: { USD: 1 }, excludeCompanies: ['stripe'], greenhouseBoards: ['x'] };
 const profile = { firstName: 'Test', lastName: 'Person', email: 't@example.com', phone: '555', usCitizen: true, hispanic: false, disabled: false, race: 'black or african american', country: 'United States', location: 'New York',
   resumes: { ai: { file: 'cv.pdf' }, operations: { file: 'cv.pdf' }, compliance: { file: 'cv.pdf' }, retention: { file: 'cv.pdf', hold: 'placeholder', fallback: 'operations' } } };
 const usJob = { region: 'NY' };
@@ -33,7 +33,13 @@ test('salary floor', () => {
   assert.ok(ok('pay is $135,000 - $180,000'));
   assert.ok(ok('$140k–$170k'));
   assert.ok(ok('$75 - $90 per hour'));
-  assert.ok(!ok('$120,000 - $180,000'));
+  assert.ok(ok('$120,000 - $180,000'));
+  assert.ok(!ok('$110,000 - $180,000'));
+  assert.ok(!ok('$120,000 - $125,000'));
+  const at = (t, l) => salaryCheck(salaryFromText(t), cfg, l).ok;
+  assert.ok(!at('$140,000 - $170,000', 'Austin, TX'));
+  assert.ok(at('$140,000 - $190,000', 'Austin, TX'));
+  assert.ok(at('$140,000 - $170,000', 'Remote - USA'));
   assert.ok(!ok('$50 - $60 per hour'));
   assert.ok(!ok('competitive'));
   assert.ok(!ok('we raised $200 - $300 million'));
@@ -42,6 +48,7 @@ test('work authorization answers are truthful', () => {
   const t = (q, j = usJob) => answer(q, profile, j)?.text;
   assert.equal(t('Are you legally authorized to work in the United States?'), 'Yes');
   assert.equal(t('Will you now or in the future require visa sponsorship?'), 'No');
+  assert.equal(t('Will you now or in the future require sponsorship for employment visa status to work legally for us?'), 'No');
   assert.equal(t('Are you authorized to work in the US without sponsorship?'), 'Yes');
   assert.equal(t('Are you authorized to work, and will you require sponsorship?'), undefined);
   assert.equal(t('Will you require sponsorship?', { region: 'EU' }), undefined);
@@ -58,6 +65,29 @@ test('reads a Built In job page', () => {
   const j = parseBuiltInJob(`<script type="application/ld&#x2B;json">${JSON.stringify(d)}</script>`, 'u');
   assert.equal(j.title, 'Credit & Risk Manager');
   assert.ok(salaryCheck(j.ranges, cfg).ok);
+});
+test('office, relocation, employer and Europe answers', () => {
+  const p = { ...profile, maxOfficeDays: 3, relocateAbove: 180000, europeNeedsSponsorship: true, pastEmployers: ['Yelp'] };
+  const t = (q, j = {}) => answer(q, p, { region: 'NY', company: 'Figma', payTop: 150000, ...j })?.text;
+  assert.equal(t('Can you work from our New York office three days a week?'), 'Yes');
+  assert.equal(t('Are you open to working in our office 25% of the time?'), 'Yes');
+  assert.equal(t('Can you come into the office four days a week?'), undefined);
+  assert.equal(t('Can you work in our Chicago office 2 days a week?'), undefined);
+  assert.equal(t('Are you open to relocation for this role?'), undefined);
+  assert.equal(t('Are you open to relocation for this role?', { payTop: 200000 }), 'Yes');
+  assert.equal(t('Have you ever worked for Figma before?'), 'No');
+  assert.equal(t('Have you ever worked for Yelp before?', { company: 'Yelp' }), 'Yes');
+  assert.equal(t('Have you worked for or interviewed at Figma?'), undefined);
+  assert.equal(t('Agreement to Arbitrate'), undefined);
+  assert.equal(t('Will you require visa sponsorship?', { region: 'EU' }), 'Yes');
+  assert.equal(t('Do you have the right to work in the UK?', { region: 'EU' }), 'No');
+});
+test('matches differently worded options', () => {
+  const { choose } = require('../lib/answers');
+  const p = { ...profile, pastEmployers: ['Yelp'] };
+  assert.equal(choose(['I have been employed at Affirm as an intern', 'I have not previously been employed at Affirm'], answer('Have you previously been employed at Affirm?', p, { company: 'Affirm', region: 'NY' })), 1);
+  assert.equal(choose(['White', 'Black/African American'], answer('Race/ethnicity', p, usJob)), 1);
+  assert.equal(choose(['White', 'Black or African American'], answer('Race', p, usJob)), 1);
 });
 test('30-day rule', () => {
   let now = Date.parse('2026-12-01T12:00:00Z');
@@ -78,6 +108,13 @@ const form = (extra) => `<form action="/confirmation" method="get">
 <label id=vl>Veteran status</label><input role=combobox aria-labelledby=vl onclick="o.hidden=false"><div id=o hidden><div role=option onclick="v.value=this.innerText;o.hidden=true">I don't wish to answer</div></div><input type=hidden id=v name=vet>
 ${extra}<button>Submit application</button></form>`;
 
+test('jobs waiting on answers do not block ready ones', async () => {
+  const jobs = [...Array(30).keys()].map((i) => ({ id: i, company: 'Same Co', title: `Credit Manager ${i}`, location: 'New York', text: i < 29 ? 'credit risk' : '', url: '' }));
+  const r = await run({ cfg: { ...cfg, maxPerCompanyPerRun: 2 }, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent'),
+    sources: { greenhouse: async () => jobs, salaryOf: async () => [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }], requiredQuestions: async (j) => (j.id < 29 ? ['Why us?'] : []) } });
+  assert.deepEqual(r.planned.map((x) => x.job.id), [29]);
+  assert.equal(r.snags.length, 20);
+});
 test('end to end on a mock form: limit, snags, no repeats', async () => {
   const hits = [];
   const srv = http.createServer((q, s) => {
