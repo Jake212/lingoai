@@ -15,7 +15,7 @@ function pickResume(profile, wanted) {
   return { name: r.fallback, file: profile.resumes[r.fallback].file, why: `${wanted} resume on hold: ${r.hold}` };
 }
 
-async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [] }) {
+async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [], humanWaitMs = 0 }) {
   const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
   // Links you give are your choice, so they skip the role, salary and per-company filters.
   const chosen = links.map((l) => {
@@ -47,7 +47,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
     job.region = region(job.location);
     const c = classify(job) || (chosen.length ? { resume: 'operations', score: 0 } : null);
     if (!c || !job.region || cfg.excludeCompanies.includes(job.company.toLowerCase()) || seen.has(keyOf(job))) continue;
-    if (ledger.recentlyApplied(job, cfg.reapplyAfterDays)) {
+    if (ledger.recentlyApplied(job, cfg.reapplyAfterDays, chosen.length > 0)) {
       if (chosen.length) out.errors.push(`${job.title}, ${job.company}: already applied within ${cfg.reapplyAfterDays} days`);
       continue;
     }
@@ -93,7 +93,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       let row;
       try {
         browser ??= await launch();
-        const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter }, () => { row = ledger.start(f.job, cv.name); });
+        const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
         ledger.finish(row, r.status);
         (r.status === 'applied' ? out.applied : out.snags).push({ ...entry, why: r.why || cv.why });
       } catch (e) {
@@ -127,7 +127,7 @@ async function main() {
     const submit = process.argv.includes('--submit');
     const out = await run({
       cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
-      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir, makeLetter, links: process.argv.filter((a) => a.startsWith('https://')),
+      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir, makeLetter, humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
       launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
     await printer?.close();

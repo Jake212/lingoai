@@ -166,3 +166,24 @@ test('end to end on a mock form: limit, snags, no repeats', async () => {
     assert.equal(hits.length, 7);
   } finally { srv.close(); }
 });
+
+test('human checks: waits when visible, otherwise reports not submitted', async () => {
+  const srv = http.createServer((q, s) => {
+    s.setHeader('content-type', 'text/html');
+    s.end(q.url.startsWith('/check') ? 'Enter the security code<script>setTimeout(() => { document.body.innerText = "Thank you for applying"; }, 1500)</script>' : form('').replace('/confirmation', '/check'));
+  }).listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}/acme`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+  fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+  const job = { id: 5, board: 'acme', company: 'Acme', title: 'Credit Manager', location: 'New York', text: '', url, applyUrl: `${url}#x` };
+  const go = (extra) => run({ cfg, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir, ...extra,
+    sources: { greenhouse: async () => [job], salaryOf: async () => [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }] },
+    launch: () => require('playwright').chromium.launch() });
+  try {
+    const a = await go({});
+    assert.match(a.snags[0].why, /NOT submitted/);
+    assert.equal((await go({})).snags.length, 0); // the daily run does not retry it
+    const c = await go({ links: ['https://job-boards.greenhouse.io/acme/jobs/5'], humanWaitMs: 8000 });
+    assert.equal(c.applied.length, 1);
+  } finally { srv.close(); }
+});

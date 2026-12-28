@@ -67,7 +67,8 @@ so keep them specific, especially for legal agreements and certifications.
 - For US jobs it states US citizenship: authorized, no sponsorship. For European jobs it says
   sponsorship is needed.
 - Gender, veteran status and similar questions get "decline to answer".
-- CAPTCHAs and emailed codes are left to you.
+- CAPTCHAs and emailed codes are left to you. With `--show` the window waits 10 minutes for you to
+  finish. Without it, the job is reported as not submitted and you can retry it by link.
 - If a submission can't be confirmed, it counts toward both limits, so it is never sent twice.
 - Pay ranges must start at $120,000 or more and reach $130,000 (or start at $70 an hour). A job that would
   mean moving must reach above $180,000. Update the exchange rates under `usdPer` now and then.

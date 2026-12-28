@@ -124,16 +124,28 @@ async function applyTo(browser, opts, beforeSubmit) {
     if (await submit.count() !== 1) throw new Snag('could not identify the submit button');
     beforeSubmit();
     await submit.click();
-    for (let i = 0; i < 40; i++) {
+    let deadline = Date.now() + 20000;
+    let human = null;
+    while (Date.now() < deadline) {
       if (/confirmation/i.test(page.url())) return { status: 'applied' };
       const body = await page.locator('body').innerText().catch(() => '');
       if (/thank you for (applying|your application)|application (has been |was )?(received|submitted)/i.test(body)) return { status: 'applied' };
-      if (await captchaShown(page)) return { status: 'unconfirmed', why: 'site asked for a CAPTCHA; finish this one by hand' };
-      if (/(security|verification) code/i.test(body)) return { status: 'unconfirmed', why: 'site emailed you a verification code; finish this one by hand' };
-      await page.waitForTimeout(500);
+      if (!human) {
+        if (await captchaShown(page)) human = 'a CAPTCHA';
+        else if (/(security|verification) code/i.test(body)) human = 'a code it emailed you';
+        if (human && !opts.humanWaitMs) return { status: 'needs-human', why: `NOT submitted: the site wants ${human}. Run this link with --show and finish it yourself` };
+        if (human) {
+          console.log(`\n>>> ${opts.job.title}, ${opts.job.company}: the site wants ${human}. Finish it in the browser window and submit. Waiting up to 10 minutes.`);
+          deadline = Date.now() + opts.humanWaitMs;
+        }
+      }
+      await page.waitForTimeout(500).catch(() => {});
+      if (page.isClosed()) break;
     }
+    if (human) return { status: 'unconfirmed', why: `the site wanted ${human}, and I did not see it finish; check your email before retrying` };
     return { status: 'unconfirmed', why: 'no confirmation page appeared; check your email before retrying' };
   } finally {
+    if (opts.shotPath) await page.screenshot({ path: opts.shotPath, fullPage: true }).catch(() => {});
     await page.close().catch(() => {});
   }
 }

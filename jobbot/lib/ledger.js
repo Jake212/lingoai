@@ -12,8 +12,9 @@ class Ledger {
     this.rows = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   }
   // "submitting" and "unconfirmed" count too: a crash must never cause a double application.
-  recentlyApplied(job, days) {
-    return this.rows.some((r) => r.key === keyOf(job) && this.now() - r.at < days * DAY);
+  // A job that stopped at a human check was not sent, so you may retry it by link.
+  recentlyApplied(job, days, byLink = false) {
+    return this.rows.some((r) => !(byLink && r.status === 'needs-human') && r.key === keyOf(job) && this.now() - r.at < days * DAY);
   }
   countToday() {
     return this.rows.filter((r) => localDay(r.at) === localDay(this.now())).length;
