@@ -3,6 +3,7 @@
   "reapplyAfterDays": 30,
   "maxPerCompanyPerRun": 2,
   "maxSnagsPerRun": 20,
+  "maxBlockedPerRun": 7,
   "minAnnual": 120000,
   "minAnnualTop": 130000,
   "relocateAbove": 180000,

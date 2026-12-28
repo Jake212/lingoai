@@ -7,9 +7,10 @@ const http = require('http');
 const { classify, region, salaryFromText, salaryCheck } = require('../lib/match');
 const { answer } = require('../lib/answers');
 const { Ledger } = require('../lib/ledger');
-const { run } = require('../bot');
+const { message } = require('../lib/report');
+const { run, logApplied } = require('../bot');
 
-const cfg = { dailyLimit: 7, reapplyAfterDays: 30, maxPerCompanyPerRun: 99, maxSnagsPerRun: 20, minAnnual: 120000, minAnnualTop: 130000, relocateAbove: 180000, minHourly: 70, usdPer: { USD: 1 }, excludeCompanies: ['stripe'], greenhouseBoards: ['x'] };
+const cfg = { dailyLimit: 7, reapplyAfterDays: 30, maxPerCompanyPerRun: 99, maxSnagsPerRun: 20, maxBlockedPerRun: 7, minAnnual: 120000, minAnnualTop: 130000, relocateAbove: 180000, minHourly: 70, usdPer: { USD: 1 }, excludeCompanies: ['stripe'], greenhouseBoards: ['x'] };
 const profile = { firstName: 'Test', lastName: 'Person', email: 't@example.com', phone: '555', usCitizen: true, hispanic: false, disabled: false, race: 'black or african american', country: 'United States', location: 'New York',
   resumes: { ai: { file: 'cv.pdf' }, operations: { file: 'cv.pdf' }, compliance: { file: 'cv.pdf' }, retention: { file: 'cv.pdf', hold: 'placeholder', fallback: 'operations' } } };
 const usJob = { region: 'NY' };
@@ -111,6 +112,27 @@ test('job links limit the run to those jobs', async () => {
   assert.deepEqual(r.planned.map((x) => x.job.id), [2]);
   assert.match(r.errors[0], /9 is no longer listed/);
 });
+test('agreements, salary, non-compete and interviews', () => {
+  const p = { ...profile, acceptPrivacyNotices: true, certifyTruthful: true, salaryExpectation: 150000, nonCompete: false, neverInterviewedAt: ['figma'] };
+  const t = (q, company = 'Figma', who = p) => answer(q, who, { region: 'NY', company })?.text;
+  assert.equal(t('I have read the Candidate Privacy Notice'), 'Yes');
+  assert.equal(t('I certify that the information provided is true and accurate'), 'Yes');
+  assert.equal(t('I have read the Candidate Privacy Notice', 'Figma', profile), undefined);
+  assert.equal(t('Please confirm receipt of the Privacy Notice and US Arbitration Agreement'), undefined);
+  assert.equal(t('Do you consent to a background check?'), undefined);
+  assert.equal(t('What are your salary expectations for this role?'), '$150,000');
+  assert.equal(t('What is your current salary?'), undefined);
+  assert.equal(t('Are you subject to a non-compete agreement?'), 'No');
+  assert.equal(t('Have you ever interviewed at Figma before?'), 'No');
+  assert.equal(t('Have you ever interviewed at Acme before?', 'Acme'), undefined);
+});
+test('logging your own application blocks repeats but not the daily limit', async () => {
+  const l = new Ledger(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'l.json'));
+  const job = { id: 3, company: 'Acme', title: 'Ops Lead', url: '' };
+  await logApplied(['https://job-boards.greenhouse.io/acme/jobs/3'], l, { greenhouse: async () => [job] });
+  assert.ok(l.recentlyApplied(job, 30, true));
+  assert.equal(l.countToday(), 0);
+});
 test('30-day rule', () => {
   let now = Date.parse('2026-12-01T12:00:00Z');
   const l = new Ledger(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'l.json'), () => now);
@@ -155,7 +177,7 @@ test('end to end on a mock form: limit, snags, no repeats', async () => {
   try {
     const a = await go();
     assert.equal(a.applied.length, 7);
-    assert.match(a.snags[0].why, /Why us/);
+    assert.match(a.blocked[0].why, /Why us/);
     assert.equal(hits.length, 7);
     assert.equal(hits[0].get('s'), 'No');
     assert.equal(hits[0].get('resume'), 'Test_Person_Resume.pdf');
@@ -176,13 +198,18 @@ test('human checks: waits when visible, otherwise reports not submitted', async 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
   fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
   const job = { id: 5, board: 'acme', company: 'Acme', title: 'Credit Manager', location: 'New York', text: '', url, applyUrl: `${url}#x` };
-  const go = (extra) => run({ cfg, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir, ...extra,
+  const go = (extra) => run({ cfg, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir, makeLetter: async () => path.join(dir, 'cv.pdf'), ...extra,
     sources: { greenhouse: async () => [job], salaryOf: async () => [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }] },
     launch: () => require('playwright').chromium.launch() });
   try {
     const a = await go({});
-    assert.match(a.snags[0].why, /NOT submitted/);
-    assert.equal((await go({})).snags.length, 0); // the daily run does not retry it
+    assert.match(a.blocked[0].why, /NOT submitted.*code/);
+    const msg = message(a);
+    assert.match(msg.subject, /0 applied, 1 to apply by hand/);
+    assert.ok(msg.text.includes(`Link: ${url}`));
+    assert.equal(msg.attachments.length, 1);
+    assert.equal(new Ledger(path.join(dir, 'l.json')).countToday(), 0); // doesn't use up the limit
+    assert.equal((await go({})).blocked.length, 0); // the daily run does not retry it
     const c = await go({ links: ['https://job-boards.greenhouse.io/acme/jobs/5'], humanWaitMs: 8000 });
     assert.equal(c.applied.length, 1);
   } finally { srv.close(); }

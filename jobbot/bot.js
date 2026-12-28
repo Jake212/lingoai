@@ -7,7 +7,7 @@ const { answer, officeDays } = require('./lib/answers');
 const { applyTo, Snag } = require('./lib/apply');
 const { pool } = require('./lib/sources');
 const { writeLetter } = require('./lib/letter');
-const { render, email } = require('./lib/report');
+const { message, email } = require('./lib/report');
 
 function pickResume(profile, wanted) {
   const r = profile.resumes[wanted];
@@ -15,14 +15,25 @@ function pickResume(profile, wanted) {
   return { name: r.fallback, file: profile.resumes[r.fallback].file, why: `${wanted} resume on hold: ${r.hold}` };
 }
 
+function parseLink(l) {
+  const m = l.match(/greenhouse\.io\/([\w-]+)\/jobs\/(\d+)/);
+  if (!m) throw new Error(`Not a Greenhouse job link: ${l}`);
+  return { board: m[1], id: Number(m[2]) };
+}
+
+async function logApplied(links, ledger, sources) {
+  for (const c of links.map(parseLink)) {
+    const job = (await sources.greenhouse(c.board)).find((j) => j.id === c.id);
+    if (!job) { console.log(`Not logged: ${c.board} job ${c.id} is no longer listed`); continue; }
+    ledger.logManual(job);
+    console.log(`Logged as applied: ${job.title}, ${job.company}`);
+  }
+}
+
 async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [], humanWaitMs = 0 }) {
-  const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
+  const out = { submit, limit: cfg.dailyLimit, applied: [], blocked: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
   // Links you give are your choice, so they skip the role, salary and per-company filters.
-  const chosen = links.map((l) => {
-    const m = l.match(/greenhouse\.io\/([\w-]+)\/jobs\/(\d+)/);
-    if (!m) throw new Error(`Not a Greenhouse job link: ${l}`);
-    return { board: m[1], id: Number(m[2]) };
-  });
+  const chosen = links.map(parseLink);
   const names = chosen.length ? [...new Set(chosen.map((c) => c.board))] : cfg.greenhouseBoards;
   const boards = await pool(names, (b) => sources.greenhouse(b));
   let jobs = boards.flatMap((r, i) => {
@@ -66,7 +77,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   try {
     for (const f of fits) {
       const used = submit ? ledger.countToday() : out.planned.length;
-      if (used >= cfg.dailyLimit || out.snags.length >= cfg.maxSnagsPerRun) break;
+      if (used >= cfg.dailyLimit || out.blocked.length >= cfg.maxBlockedPerRun) break;
       if (!chosen.length && (perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
@@ -95,11 +106,11 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
         browser ??= await launch();
         const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
         ledger.finish(row, r.status);
-        (r.status === 'applied' ? out.applied : out.snags).push({ ...entry, why: r.why || cv.why });
+        (r.status === 'applied' ? out.applied : out.blocked).push({ ...entry, why: r.why || cv.why });
       } catch (e) {
         if (row) ledger.finish(row, 'unconfirmed');
         else perCompany[f.job.company]--;
-        out.snags.push({ ...entry, why: e instanceof Snag ? e.message : `unexpected error: ${e.message.split('\n')[0]}` });
+        out.blocked.push({ ...entry, why: e instanceof Snag ? e.message : `unexpected error: ${e.message.split('\n')[0]}` });
       }
     }
   } finally { await browser?.close(); }
@@ -117,6 +128,10 @@ async function main() {
   const lock = path.join(dir, 'run.lock');
   fs.closeSync(fs.openSync(lock, 'wx')); // two runs at once could exceed the limit
   try {
+    if (process.argv.includes('--applied')) {
+      await logApplied(process.argv.filter((a) => a.startsWith('https://')), new Ledger(path.join(dir, 'ledger.json')), require('./lib/sources'));
+      return;
+    }
     const { chromium } = require('playwright');
     const letters = path.join(dir, 'letter.json');
     let printer;
@@ -131,17 +146,20 @@ async function main() {
       launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
     await printer?.close();
-    const text = render(out);
+    const msg = message(out);
+    const { text } = msg;
     fs.writeFileSync(path.join(dir, `report-${new Date().toLocaleDateString('en-CA')}-${Date.now()}.txt`), text);
     console.log(text);
-    const sent = await email(submit ? `Job bot: ${out.applied.length} applied, ${out.snags.length} snags` : 'Job bot preview', text);
+    const sent = await email(msg);
     if (!sent) console.log('No email sent: JOBBOT_SMTP_USER and JOBBOT_SMTP_PASS are not set.');
   } finally { fs.unlinkSync(lock); }
 }
 
-module.exports = { run };
+module.exports = { run, logApplied };
 if (require.main === module) {
-  main().catch((e) => {
+  main().catch(async (e) => {
+    const text = `The run stopped early. Anything already sent is in private/ledger.json.\n\n${e.message}`;
+    if (e.code !== 'EEXIST') await email({ subject: 'Job bot: run failed', text }).catch(() => {});
     console.error(e.code === 'EEXIST' ? 'Another run is active (or crashed). If none is running, delete private/run.lock.' : e);
     process.exit(1);
   });

@@ -7,6 +7,7 @@ const OTHER_CITY = /san francisco|\bsf\b|chicago|seattle|austin|boston|denver|lo
 const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5 };
 const yes = { text: 'Yes', pick: YES };
 const no = { text: 'No', pick: NO };
+const AGREE = { text: 'Yes', pick: [/^yes\b/i, /^(i )?(agree|accept|acknowledge|confirm|consent|certify)\b/i, /^(by checking this box|i have read|i understand)/i] };
 
 // How many office days a week a question asks for, or null if it doesn't say.
 function officeDays(q) {
@@ -52,8 +53,18 @@ function answer(label, p, job) {
   if (/disabilit/i.test(q)) return { pick: p.disabled === false ? [/^no\b/i, /do not have a disability/i] : DECLINE };
   if (/gender|veteran|military|sexual orientation|lgbt|pronoun/i.test(q)) return { pick: DECLINE };
 
-  // Agreements and certifications are always left to the person.
-  if (/arbitrat|certify|consent|privacy|acknowledge receipt|confirm receipt|policy/i.test(q)) return null;
+  // Arbitration and other terms are always left to the person.
+  if (/arbitrat|background check|marketing|text messages?|\bsms\b|talent (pool|community)|future (roles|opportunities)/i.test(q)) return null;
+  if (/privacy (notice|policy|statement)|(process|collect|stor)\w*\b.*\b(personal (information|data)|my (data|information|responses))/i.test(q)) return p.acceptPrivacyNotices ? AGREE : null;
+  if (/certify|(information|answers|statements).*\b(true|accurate)\b/i.test(q)) return p.certifyTruthful && /true|accurate|truthful/i.test(q) ? AGREE : null;
+  if (/consent|acknowledge receipt|confirm receipt|policy/i.test(q)) return null;
+
+  if (/non.?compete|non.?solicit/i.test(q)) return p.nonCompete === false && !/confidential|non.?disclosure|\bnda\b/i.test(q) ? no : null;
+  if (/(salary|compensation|pay)\b.*(expect|desire|require|target)|(expect|desire|target)\w*\b.*(salary|compensation|pay\b)/i.test(q)) {
+    if (!p.salaryExpectation || /current|previous|hour/i.test(q) || job.region === 'EU') return null;
+    const k = p.salaryExpectation / 1000;
+    return { text: `$${p.salaryExpectation.toLocaleString('en-US')}`, number: String(p.salaryExpectation), pick: [new RegExp(`^\\$?${k}(,?000|k)`, 'i')] };
+  }
 
   const employer = (job.company || '').toLowerCase().split(/[\s,]+/)[0];
   if (p.pastEmployers && employer && q.toLowerCase().includes(employer) && /\b(worked (for|at)|been employed|employed (by|at))\b/i.test(q)
@@ -62,13 +73,17 @@ function answer(label, p, job) {
       : { text: 'No', pick: [/^no\b/i, /^(i )?have (not|never) (previously )?(been employed|worked)/i, /^i have (not|never)\b/i] };
   }
 
+  if (employer && q.toLowerCase().includes(employer) && /interviewed (at|with|for)/i.test(q) && !/work|employ|appl(y|ied)/i.test(q)) {
+    return (p.neverInterviewedAt || []).includes(employer) ? no : null;
+  }
+
   const inReach = job.region === 'NY' || job.remote || job.payTop > p.relocateAbove;
   const days = officeDays(q);
   if (days !== null) {
     const cityFits = NY.test(q) || !OTHER_CITY.test(q);
     return p.maxOfficeDays && days <= p.maxOfficeDays && inReach && cityFits ? yes : null;
   }
-  if (/^if you are not .*(nyc|new york)/i.test(q)) return { pick: [/n\/?a|not applicable|already|currently (based|live)/i] };
+  if (/^if you are not .*(nyc|new york)/i.test(q)) return { pick: [/n\/?a|not applicable|already|currently (based|live)/i, /^no$/i] };
   if (/currently (based|live|located|reside).*(nyc|new york)/i.test(q) && !/relocat/i.test(q)) return yes;
   if (/(live in|located in|based in).*relocat/i.test(q) && job.region === 'NY' && (NY.test(q) || !OTHER_CITY.test(q))) return yes;
   if (/(open|willing) to relocat/i.test(q)) return job.payTop > p.relocateAbove ? yes : null;

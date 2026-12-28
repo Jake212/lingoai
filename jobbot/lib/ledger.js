@@ -17,7 +17,11 @@ class Ledger {
     return this.rows.some((r) => !(byLink && r.status === 'needs-human') && r.key === keyOf(job) && this.now() - r.at < days * DAY);
   }
   countToday() {
-    return this.rows.filter((r) => localDay(r.at) === localDay(this.now())).length;
+    return this.rows.filter((r) => !['manual', 'needs-human'].includes(r.status) && localDay(r.at) === localDay(this.now())).length;
+  }
+  // Jobs you applied to yourself: blocks repeats, but doesn't use up the daily limit.
+  logManual(job) {
+    this.finish(this.start(job, null), 'manual');
   }
   start(job, resume) {
     const row = { key: keyOf(job), company: job.company, title: job.title, url: job.url, resume, at: this.now(), status: 'submitting' };

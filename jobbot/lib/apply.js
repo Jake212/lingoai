@@ -91,7 +91,7 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
         if (i >= 0) { await options.nth(i).click(); done = true; } else await el.press('Escape');
       }
     } else if (a?.text) {
-      await el.fill(a.text);
+      await el.fill(f.type === 'number' ? a.number || a.text : a.text);
       done = true;
     }
     if (!done && f.required) missing.push(label || 'an unlabelled required question');
@@ -133,7 +133,7 @@ async function applyTo(browser, opts, beforeSubmit) {
       if (!human) {
         if (await captchaShown(page)) human = 'a CAPTCHA';
         else if (/(security|verification) code/i.test(body)) human = 'a code it emailed you';
-        if (human && !opts.humanWaitMs) return { status: 'needs-human', why: `NOT submitted: the site wants ${human}. Run this link with --show and finish it yourself` };
+        if (human && !opts.humanWaitMs) return { status: 'needs-human', why: `NOT submitted. The site wants ${human}, which only you can complete.` };
         if (human) {
           console.log(`\n>>> ${opts.job.title}, ${opts.job.company}: the site wants ${human}. Finish it in the browser window and submit. Waiting up to 10 minutes.`);
           deadline = Date.now() + opts.humanWaitMs;
