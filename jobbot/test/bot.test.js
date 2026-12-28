@@ -1,0 +1,107 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { classify, region, salaryFromText, salaryCheck } = require('../lib/match');
+const { answer } = require('../lib/answers');
+const { Ledger } = require('../lib/ledger');
+const { run } = require('../bot');
+
+const cfg = { dailyLimit: 7, reapplyAfterDays: 30, maxPerCompanyPerRun: 99, maxSnagsPerRun: 20, minAnnual: 130000, minHourly: 70, usdPer: { USD: 1 }, excludeCompanies: ['stripe'], greenhouseBoards: ['x'] };
+const profile = { firstName: 'Test', lastName: 'Person', email: 't@example.com', phone: '555', usCitizen: true, hispanic: false, disabled: false, race: 'black or african american', country: 'United States', location: 'New York',
+  resumes: { ai: { file: 'cv.pdf' }, operations: { file: 'cv.pdf' }, compliance: { file: 'cv.pdf' }, retention: { file: 'cv.pdf', hold: 'placeholder', fallback: 'operations' } } };
+const usJob = { region: 'NY' };
+
+test('picks resume by role and rejects wrong roles', () => {
+  const r = (title) => classify({ title, location: 'New York' })?.resume;
+  assert.equal(r('AI Program Lead'), 'ai');
+  assert.equal(r('Collections Manager'), 'compliance');
+  assert.equal(r('Customer Success Manager'), 'retention');
+  assert.equal(r('Credit Risk Manager'), 'operations');
+  assert.equal(r('Senior AI Engineer'), undefined);
+});
+test('regions', () => {
+  assert.equal(region('New York, NY'), 'NY');
+  assert.equal(region('Austin, TX'), 'US');
+  assert.equal(region('London, UK'), 'EU');
+  assert.equal(region('Bangalore, India'), null);
+});
+test('salary floor', () => {
+  const ok = (t) => salaryCheck(salaryFromText(t), cfg).ok;
+  assert.ok(ok('pay is $135,000 - $180,000'));
+  assert.ok(ok('$140k–$170k'));
+  assert.ok(ok('$75 - $90 per hour'));
+  assert.ok(!ok('$120,000 - $180,000'));
+  assert.ok(!ok('$50 - $60 per hour'));
+  assert.ok(!ok('competitive'));
+  assert.ok(!ok('we raised $200 - $300 million'));
+});
+test('work authorization answers are truthful', () => {
+  const t = (q, j = usJob) => answer(q, profile, j)?.text;
+  assert.equal(t('Are you legally authorized to work in the United States?'), 'Yes');
+  assert.equal(t('Will you now or in the future require visa sponsorship?'), 'No');
+  assert.equal(t('Are you authorized to work in the US without sponsorship?'), 'Yes');
+  assert.equal(t('Are you authorized to work, and will you require sponsorship?'), undefined);
+  assert.equal(t('Will you require sponsorship?', { region: 'EU' }), undefined);
+  assert.equal(t('Do you have the right to work in the UK?'), undefined);
+});
+test('company-specific answers stay with that company', () => {
+  const p = { ...profile, customAnswers: [{ company: 'Figma', question: '^why', answer: 'Because' }] };
+  assert.equal(answer('Why us?', p, { ...usJob, company: 'Figma' }).text, 'Because');
+  assert.equal(answer('Why us?', p, { ...usJob, company: 'Brex' }), null);
+});
+test('reads a Built In job page', () => {
+  const { parseBuiltInJob } = require('../lib/sources');
+  const d = { '@type': 'JobPosting', title: 'Credit &amp; Risk Manager', hiringOrganization: { name: 'A' }, jobLocation: { address: { addressLocality: 'New York' } }, baseSalary: { currency: 'USD', value: { minValue: 140000, maxValue: 150000, unitText: 'YEAR' } } };
+  const j = parseBuiltInJob(`<script type="application/ld&#x2B;json">${JSON.stringify(d)}</script>`, 'u');
+  assert.equal(j.title, 'Credit & Risk Manager');
+  assert.ok(salaryCheck(j.ranges, cfg).ok);
+});
+test('30-day rule', () => {
+  let now = Date.parse('2026-12-01T12:00:00Z');
+  const l = new Ledger(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'l.json'), () => now);
+  const job = { company: 'A', title: 'Ops Manager', url: '' };
+  l.start(job, 'ai');
+  now += 29 * 86400000;
+  assert.ok(l.recentlyApplied(job, 30));
+  now += 86400000;
+  assert.ok(!l.recentlyApplied(job, 30));
+});
+
+const form = (extra) => `<form action="/confirmation" method="get">
+<label for=f>First Name *</label><input id=f name=f required><label for=e>Email *</label><input id=e name=e required>
+<label for=r>Resume</label><input type=file id=resume name=resume>
+<label for=s>Will you require sponsorship? *</label><select id=s name=s required><option value="">Select</option><option>Yes</option><option>No</option></select>
+<fieldset><legend>Race</legend><label><input type=radio name=race value=w>White</label><label><input type=radio name=race value=b>Black or African American</label></fieldset>
+<label id=vl>Veteran status</label><input role=combobox aria-labelledby=vl onclick="o.hidden=false"><div id=o hidden><div role=option onclick="v.value=this.innerText;o.hidden=true">I don't wish to answer</div></div><input type=hidden id=v name=vet>
+${extra}<button>Submit application</button></form>`;
+
+test('end to end on a mock form: limit, snags, no repeats', async () => {
+  const hits = [];
+  const srv = http.createServer((q, s) => {
+    s.setHeader('content-type', 'text/html');
+    if (q.url.startsWith('/confirmation')) { hits.push(new URL(q.url, 'http://x').searchParams); return s.end('Thank you for applying'); }
+    s.end(form(q.url === '/0' ? '<label for=w>Why us? *</label><textarea id=w required></textarea>' : ''));
+  }).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+  fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+  const jobs = [...Array(12).keys()].map((i) => ({ id: i, company: `Co${i}`, title: 'Credit Operations Manager', location: 'New York', text: '', url: `${base}/${i}`, applyUrl: `${base}/${i}` }));
+  jobs.push({ ...jobs[1], company: 'Stripe' });
+  const go = () => run({ cfg, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir,
+    sources: { greenhouse: async () => jobs, salaryOf: async () => [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }] },
+    launch: () => require('playwright').chromium.launch() });
+  try {
+    const a = await go();
+    assert.equal(a.applied.length, 7);
+    assert.match(a.snags[0].why, /Why us/);
+    assert.equal(hits.length, 7);
+    assert.equal(hits[0].get('s'), 'No');
+    assert.equal(hits[0].get('race'), 'b');
+    assert.match(hits[0].get('vet'), /wish/);
+    assert.equal((await go()).applied.length, 0);
+    assert.equal(hits.length, 7);
+  } finally { srv.close(); }
+});

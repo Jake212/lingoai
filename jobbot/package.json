@@ -1,0 +1,11 @@
+{
+  "name": "jobbot",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "preview": "node bot.js",
+    "apply": "node bot.js --submit"
+  },
+  "dependencies": { "nodemailer": "^11.4.1", "playwright": "^1.66.1" }
+}

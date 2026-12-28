@@ -1,0 +1,121 @@
+// Fills one application form. Submits only when every required question has a known answer.
+const path = require('path');
+const { answer, choose } = require('./answers');
+
+class Snag extends Error {}
+
+const CONTROLS = 'input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select';
+
+const describe = (el) => {
+  el.setAttribute('data-jobbot', '');
+  const byIds = (ids) => (ids || '').split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ').trim();
+  const own = byIds(el.getAttribute('aria-labelledby')) || el.labels?.[0]?.innerText || el.getAttribute('aria-label') || '';
+  const set = el.closest('fieldset,[role=group],[role=radiogroup]');
+  const group = set ? set.querySelector('legend')?.innerText || byIds(set.getAttribute('aria-labelledby')) : '';
+  const grouped = ['radio', 'checkbox'].includes(el.type);
+  const label = (grouped ? group || own : own).trim();
+  return {
+    type: el.type, tag: el.tagName, name: el.name, id: el.id, own: own.trim(), label,
+    combo: el.getAttribute('role') === 'combobox',
+    required: el.required || el.getAttribute('aria-required') === 'true' || set?.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label),
+    value: el.value,
+    shown: !!(el.offsetWidth || el.offsetHeight) && !el.closest('[aria-hidden=true]'),
+  };
+};
+
+async function fillForm(page, { profile, job, resumePath }) {
+  // Upload first: the upload redraws part of the form.
+  let uploaded = false;
+  for (const el of await page.locator('input[type=file]').all()) {
+    const f = await el.evaluate(describe);
+    if (!/resume|\bcv\b/i.test(`${f.id} ${f.name} ${f.label}`)) continue;
+    await el.setInputFiles(resumePath);
+    uploaded = true;
+    break;
+  }
+  if (!uploaded) throw new Snag('could not find the resume upload');
+
+  const missing = [];
+  const groupsDone = new Set();
+  // Forms add and redraw fields as you answer, so look for the next unvisited one each time.
+  for (let guard = 0; guard < 200; guard++) {
+    const handle = await page.locator(CONTROLS).and(page.locator(':not([data-jobbot])')).first().elementHandle({ timeout: 300 }).catch(() => null);
+    if (!handle) break;
+    const el = handle;
+    const f = await el.evaluate(describe);
+    const label = f.label.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+    if (f.type === 'file') {
+      if (f.required && !/resume|\bcv\b/i.test(`${f.id} ${f.name} ${label}`)) missing.push(label || 'an extra file upload');
+      continue;
+    }
+    if (!f.shown) continue;
+    const a = answer(label, profile, job);
+    let done = false;
+
+    if (['radio', 'checkbox'].includes(f.type)) {
+      const key = f.name || label;
+      if (groupsDone.has(key)) continue;
+      groupsDone.add(key);
+      const peers = f.name ? await page.locator(`input[name=${JSON.stringify(f.name)}]`).all() : [el];
+      const i = choose(await Promise.all(peers.map(async (x) => (await x.evaluate(describe)).own)), a);
+      if (i >= 0) { await peers[i].check({ force: true }); done = true; }
+    } else if (f.tag === 'SELECT') {
+      const i = choose(await el.$$eval('option', (os) => os.map((o) => o.innerText)), a);
+      if (i >= 0) { await el.selectOption({ index: i }); done = true; }
+    } else if (f.combo) {
+      if (a) {
+        await el.click();
+        if (/location|city/i.test(label)) await el.type(a.text || '', { delay: 30 });
+        const options = page.locator('[role=option]:visible');
+        await options.first().waitFor({ timeout: 5000 }).catch(() => {});
+        const i = choose(await options.allInnerTexts(), a);
+        if (i >= 0) { await options.nth(i).click(); done = true; } else await el.press('Escape');
+      }
+    } else if (a?.text) {
+      await el.fill(a.text);
+      done = true;
+    }
+    if (!done && f.required) missing.push(label || 'an unlabelled required question');
+  }
+  // Never submit if the page dropped something we typed.
+  for (const el of await page.locator(CONTROLS).all()) {
+    const f = await el.evaluate(describe);
+    if (f.required && f.shown && !f.combo && !f.value && !['radio', 'checkbox', 'file'].includes(f.type)) missing.push(f.label.replace(/\*/g, '').trim() || 'an unlabelled required question');
+  }
+  if (missing.length) throw new Snag(`needs your answer: ${[...new Set(missing)].join(' | ')}`);
+}
+
+const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="challenge" i]:visible, iframe[src*="recaptcha"][title*="challenge" i]:visible').count();
+
+// beforeSubmit runs just before the click, so the ledger knows even if we crash after it.
+async function applyTo(browser, opts, beforeSubmit) {
+  const page = await browser.newPage();
+  try {
+    const res = await page.goto(opts.job.applyUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (res && !res.ok()) throw new Snag(`application page returned HTTP ${res.status()}`);
+    await page.locator('input[type=file]').first().waitFor({ state: 'attached', timeout: 20000 })
+      .catch(() => { throw new Snag('no application form on the page'); });
+    // Text typed before the page finishes loading gets wiped.
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+    await fillForm(page, opts);
+    await page.waitForFunction((name) => document.body.innerText.includes(name) || [...document.querySelectorAll('input[type=file]')].some((e) => e.files.length),
+      path.basename(opts.resumePath), { timeout: 20000 }).catch(() => { throw new Snag('the resume upload did not finish'); });
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+    const submit = page.getByRole('button', { name: /submit( application)?/i });
+    if (await submit.count() !== 1) throw new Snag('could not identify the submit button');
+    beforeSubmit();
+    await submit.click();
+    for (let i = 0; i < 40; i++) {
+      if (/confirmation/i.test(page.url())) return { status: 'applied' };
+      const body = await page.locator('body').innerText().catch(() => '');
+      if (/thank you for (applying|your application)|application (has been |was )?(received|submitted)/i.test(body)) return { status: 'applied' };
+      if (await captchaShown(page)) return { status: 'unconfirmed', why: 'site asked for a CAPTCHA; finish this one by hand' };
+      if (/(security|verification) code/i.test(body)) return { status: 'unconfirmed', why: 'site emailed you a verification code; finish this one by hand' };
+      await page.waitForTimeout(500);
+    }
+    return { status: 'unconfirmed', why: 'no confirmation page appeared; check your email before retrying' };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+module.exports = { applyTo, Snag };

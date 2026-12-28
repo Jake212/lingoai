@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const { classify, region, salaryCheck } = require('./lib/match');
+const { Ledger, keyOf } = require('./lib/ledger');
+const { answer } = require('./lib/answers');
+const { applyTo, Snag } = require('./lib/apply');
+const { pool } = require('./lib/sources');
+const { render, email } = require('./lib/report');
+
+function pickResume(profile, wanted) {
+  const r = profile.resumes[wanted];
+  if (!r.hold) return { name: wanted, file: r.file };
+  return { name: r.fallback, file: profile.resumes[r.fallback].file, why: `${wanted} resume on hold: ${r.hold}` };
+}
+
+async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
+  const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], errors: [] };
+  const boards = await pool(cfg.greenhouseBoards, (b) => sources.greenhouse(b));
+  const jobs = boards.flatMap((r, i) => {
+    if (r.status === 'fulfilled') return r.value;
+    out.errors.push(`${cfg.greenhouseBoards[i]}: ${r.reason.cause?.message || r.reason.message}`);
+    return [];
+  });
+  if (sources.builtin) {
+    try {
+      const found = await sources.builtin((title) => classify({ title }));
+      out.leads = found.filter((j) => classify(j) && region(j.location) && !cfg.excludeCompanies.includes(j.company.toLowerCase()) && salaryCheck(j.ranges, cfg).ok)
+        .map((job) => ({ job, resume: pickResume(profile, classify(job).resume).name }));
+    } catch (e) { out.errors.push(`Built In NYC: ${e.message}`); }
+  }
+  const seen = new Set();
+  const fits = [];
+  for (const job of jobs) {
+    job.region = region(job.location);
+    const c = classify(job);
+    if (!c || !job.region || cfg.excludeCompanies.includes(job.company.toLowerCase()) || seen.has(keyOf(job))) continue;
+    if (ledger.recentlyApplied(job, cfg.reapplyAfterDays)) continue;
+    seen.add(keyOf(job));
+    fits.push({ job, ...c });
+  }
+  fits.sort((a, b) => b.score - a.score);
+
+  const perCompany = {};
+  let browser;
+  try {
+    for (const f of fits) {
+      const used = submit ? ledger.countToday() : out.planned.length;
+      if (used >= cfg.dailyLimit || out.snags.length >= cfg.maxSnagsPerRun) break;
+      if ((perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
+      let pay;
+      try { pay = salaryCheck(await sources.salaryOf(f.job), cfg); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
+      if (!pay.ok) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
+      const cv = pickResume(profile, f.resume);
+      const entry = { job: f.job, resume: cv.name, why: cv.why };
+      perCompany[f.job.company] = (perCompany[f.job.company] || 0) + 1;
+      let open = [];
+      try { open = (await sources.requiredQuestions?.(f.job) || []).filter((q) => !answer(q, profile, f.job)); } catch { /* the form itself is checked again before submitting */ }
+      if (open.length) { out.snags.push({ ...entry, why: `needs your answer: ${open.join(' | ')}` }); continue; }
+      if (!submit) { out.planned.push(entry); continue; }
+      let row;
+      try {
+        browser ??= await launch();
+        const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file) }, () => { row = ledger.start(f.job, cv.name); });
+        ledger.finish(row, r.status);
+        (r.status === 'applied' ? out.applied : out.snags).push({ ...entry, why: r.why || cv.why });
+      } catch (e) {
+        if (row) ledger.finish(row, 'unconfirmed');
+        else perCompany[f.job.company]--;
+        out.snags.push({ ...entry, why: e instanceof Snag ? e.message : `unexpected error: ${e.message.split('\n')[0]}` });
+      }
+    }
+  } finally { await browser?.close(); }
+  return out;
+}
+
+async function main() {
+  const dir = path.join(__dirname, 'private');
+  try { process.loadEnvFile(path.join(dir, '.env')); } catch { /* email settings are optional */ }
+  const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+  const lock = path.join(dir, 'run.lock');
+  fs.closeSync(fs.openSync(lock, 'wx')); // two runs at once could exceed the limit
+  try {
+    const submit = process.argv.includes('--submit');
+    const out = await run({
+      cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
+      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir,
+      launch: () => require('playwright').chromium.launch({ headless: !process.argv.includes('--show') }),
+    });
+    const text = render(out);
+    fs.writeFileSync(path.join(dir, `report-${new Date().toLocaleDateString('en-CA')}-${Date.now()}.txt`), text);
+    console.log(text);
+    const sent = await email(submit ? `Job bot: ${out.applied.length} applied, ${out.snags.length} snags` : 'Job bot preview', text);
+    if (!sent) console.log('No email sent: JOBBOT_SMTP_USER and JOBBOT_SMTP_PASS are not set.');
+  } finally { fs.unlinkSync(lock); }
+}
+
+module.exports = { run };
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e.code === 'EEXIST' ? 'Another run is active (or crashed). If none is running, delete private/run.lock.' : e);
+    process.exit(1);
+  });
+}

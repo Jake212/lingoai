@@ -1,0 +1,36 @@
+// Remembers every submission, so the daily limit and the 30-day rule survive restarts.
+const fs = require('fs');
+const DAY = 86400000;
+const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const keyOf = (job) => `${norm(job.company)}|${norm(job.title)}`;
+const localDay = (t) => new Date(t).toLocaleDateString('en-CA');
+
+class Ledger {
+  constructor(file, now = Date.now) {
+    this.file = file;
+    this.now = now;
+    this.rows = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+  }
+  // "submitting" and "unconfirmed" count too: a crash must never cause a double application.
+  recentlyApplied(job, days) {
+    return this.rows.some((r) => r.key === keyOf(job) && this.now() - r.at < days * DAY);
+  }
+  countToday() {
+    return this.rows.filter((r) => localDay(r.at) === localDay(this.now())).length;
+  }
+  start(job, resume) {
+    const row = { key: keyOf(job), company: job.company, title: job.title, url: job.url, resume, at: this.now(), status: 'submitting' };
+    this.rows.push(row);
+    this.save();
+    return row;
+  }
+  finish(row, status) {
+    row.status = status;
+    this.save();
+  }
+  save() {
+    fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.rows, null, 2));
+    fs.renameSync(`${this.file}.tmp`, this.file);
+  }
+}
+module.exports = { Ledger, keyOf };
