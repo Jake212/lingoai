@@ -1,4 +1,4 @@
-const line = (r) => `- ${r.job.title}, ${r.job.company} (${r.job.location})${r.resume ? ` [${r.resume} resume]` : ''}${r.why ? `\n  ${r.why}` : ''}\n  ${r.job.url}`;
+const line = (r) => `- ${r.job.title}, ${r.job.company} (${r.job.location})${r.resume ? ` [${r.resume} resume]` : ''}${r.why ? `\n  ${r.why}` : ''}\n  ${r.job.url}${r.letter ? `\n  Letter: ${r.letter}` : ''}`;
 const section = (title, rows) => (rows.length ? `${title}\n${rows.map(line).join('\n')}\n\n` : '');
 
 function render(r) {

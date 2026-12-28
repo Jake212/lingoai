@@ -1,13 +1,13 @@
 // Fills one application form. Submits only when every required question has a known answer.
-const path = require('path');
+const fs = require('fs');
 const { answer, choose } = require('./answers');
 
 class Snag extends Error {}
 
 const CONTROLS = 'input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select';
 
-const describe = (el) => {
-  el.setAttribute('data-jobbot', '');
+const describe = (el, mark = true) => {
+  if (mark) el.setAttribute('data-jobbot', '');
   const byIds = (ids) => (ids || '').split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ').trim();
   const own = byIds(el.getAttribute('aria-labelledby')) || el.labels?.[0]?.innerText || el.getAttribute('aria-label') || '';
   const set = el.closest('fieldset,[role=group],[role=radiogroup]');
@@ -23,17 +23,36 @@ const describe = (el) => {
   };
 };
 
-async function fillForm(page, { profile, job, resumePath }) {
-  // Upload first: the upload redraws part of the form.
-  let uploaded = false;
+const KINDS = { resume: /resume|\bcv\b/i, cover: /cover/i };
+
+// Employers see a plain file name, not our internal one.
+const asUpload = (file, p, kind) => ({ name: `${p.firstName}_${p.lastName}_${kind}.pdf`.replace(/\s+/g, '_'), mimeType: 'application/pdf', buffer: fs.readFileSync(file) });
+
+async function attach(page, kind, upload) {
   for (const el of await page.locator('input[type=file]').all()) {
-    const f = await el.evaluate(describe);
-    if (!/resume|\bcv\b/i.test(`${f.id} ${f.name} ${f.label}`)) continue;
-    await el.setInputFiles(resumePath);
-    uploaded = true;
-    break;
+    const f = await el.evaluate(describe, false);
+    if (!KINDS[kind].test(`${f.id} ${f.name} ${f.label}`)) continue;
+    await el.setInputFiles(upload);
+    return true;
   }
-  if (!uploaded) throw new Snag('could not find the resume upload');
+  return false;
+}
+
+const uploadDone = (page, name, kind) => page.waitForFunction(([n, k]) => document.body.innerText.includes(n)
+  || [...document.querySelectorAll('input[type=file]')].some((e) => e.files[0]?.name === n)
+  || [...document.querySelectorAll('.file-upload')].some((g) => new RegExp(k, 'i').test(g.innerText) && !g.querySelector('[role=progressbar], input[type=file]')),
+[name, KINDS[kind].source], { timeout: 20000 }).catch(() => { throw new Snag(`the ${kind === 'cover' ? 'cover letter' : 'resume'} upload did not finish`); });
+
+async function fillForm(page, { profile, job, resumePath, letterPath }) {
+  // Upload first: the upload redraws part of the form.
+  const uploads = [];
+  const resume = asUpload(resumePath, profile, 'Resume');
+  if (!await attach(page, 'resume', resume)) throw new Snag('could not find the resume upload');
+  uploads.push([resume.name, 'resume']);
+  if (letterPath) {
+    const cover = asUpload(letterPath, profile, 'Cover_Letter');
+    if (await attach(page, 'cover', cover)) uploads.push([cover.name, 'cover']);
+  }
 
   const missing = [];
   const groupsDone = new Set();
@@ -45,7 +64,7 @@ async function fillForm(page, { profile, job, resumePath }) {
     const f = await el.evaluate(describe);
     const label = f.label.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
     if (f.type === 'file') {
-      if (f.required && !/resume|\bcv\b/i.test(`${f.id} ${f.name} ${label}`)) missing.push(label || 'an extra file upload');
+      if (f.required && !uploads.some(([, k]) => KINDS[k].test(`${f.id} ${f.name} ${label}`))) missing.push(label || 'an extra file upload');
       continue;
     }
     if (!f.shown) continue;
@@ -83,6 +102,7 @@ async function fillForm(page, { profile, job, resumePath }) {
     if (f.required && f.shown && !f.combo && !f.value && !['radio', 'checkbox', 'file'].includes(f.type)) missing.push(f.label.replace(/\*/g, '').trim() || 'an unlabelled required question');
   }
   if (missing.length) throw new Snag(`needs your answer: ${[...new Set(missing)].join(' | ')}`);
+  return uploads;
 }
 
 const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="challenge" i]:visible, iframe[src*="recaptcha"][title*="challenge" i]:visible').count();
@@ -97,10 +117,8 @@ async function applyTo(browser, opts, beforeSubmit) {
       .catch(() => { throw new Snag('no application form on the page'); });
     // Text typed before the page finishes loading gets wiped.
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
-    await fillForm(page, opts);
-    await page.waitForFunction((name) => document.body.innerText.includes(name) || [...document.querySelectorAll('input[type=file]')].some((e) => e.files.length)
-      || [...document.querySelectorAll('.file-upload')].some((g) => /resume|cv/i.test(g.innerText) && !g.querySelector('[role=progressbar], input[type=file]')),
-      path.basename(opts.resumePath), { timeout: 20000 }).catch(() => { throw new Snag('the resume upload did not finish'); });
+    const uploads = await fillForm(page, opts);
+    for (const [name, kind] of uploads) await uploadDone(page, name, kind);
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     const submit = page.getByRole('button', { name: /submit( application)?/i });
     if (await submit.count() !== 1) throw new Snag('could not identify the submit button');

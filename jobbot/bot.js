@@ -6,6 +6,7 @@ const { Ledger, keyOf } = require('./lib/ledger');
 const { answer, officeDays } = require('./lib/answers');
 const { applyTo, Snag } = require('./lib/apply');
 const { pool } = require('./lib/sources');
+const { writeLetter } = require('./lib/letter');
 const { render, email } = require('./lib/report');
 
 function pickResume(profile, wanted) {
@@ -14,7 +15,7 @@ function pickResume(profile, wanted) {
   return { name: r.fallback, file: profile.resumes[r.fallback].file, why: `${wanted} resume on hold: ${r.hold}` };
 }
 
-async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
+async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter }) {
   const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
   const boards = await pool(cfg.greenhouseBoards, (b) => sources.greenhouse(b));
   const jobs = boards.flatMap((r, i) => {
@@ -41,6 +42,10 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
   }
   fits.sort((a, b) => b.score - a.score);
 
+  const addLetter = async (entry, family) => {
+    if (!makeLetter) return;
+    try { entry.letter = await makeLetter(entry.job, family); } catch (e) { out.errors.push(`Cover letter for ${entry.job.title}: ${e.message}`); }
+  };
   const perCompany = {};
   const waiting = []; // never opened, so they don't use up any limit
   let browser;
@@ -67,13 +72,14 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
         out.skipped.push({ ...entry, why: `wants ${days} office days a week` });
         continue;
       }
-      if (open.length) { waiting.push({ ...entry, open: open.length, why: `needs your answer: ${open.join(' | ')}` }); continue; }
+      if (open.length) { waiting.push({ ...entry, family: f.resume, open: open.length, why: `needs your answer: ${open.join(' | ')}` }); continue; }
       perCompany[f.job.company] = (perCompany[f.job.company] || 0) + 1;
+      await addLetter(entry, f.resume);
       if (!submit) { out.planned.push(entry); continue; }
       let row;
       try {
         browser ??= await launch();
-        const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file) }, () => { row = ledger.start(f.job, cv.name); });
+        const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter }, () => { row = ledger.start(f.job, cv.name); });
         ledger.finish(row, r.status);
         (r.status === 'applied' ? out.applied : out.snags).push({ ...entry, why: r.why || cv.why });
       } catch (e) {
@@ -84,7 +90,9 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch }) {
     }
   } finally { await browser?.close(); }
   // Closest to ready first.
-  out.snags.push(...waiting.sort((a, b) => a.open - b.open).slice(0, cfg.maxSnagsPerRun));
+  const shown = waiting.sort((a, b) => a.open - b.open).slice(0, cfg.maxSnagsPerRun);
+  for (const w of shown) await addLetter(w, w.family);
+  out.snags.push(...shown);
   return out;
 }
 
@@ -95,12 +103,20 @@ async function main() {
   const lock = path.join(dir, 'run.lock');
   fs.closeSync(fs.openSync(lock, 'wx')); // two runs at once could exceed the limit
   try {
+    const { chromium } = require('playwright');
+    const letters = path.join(dir, 'letter.json');
+    let printer;
+    const makeLetter = fs.existsSync(letters) && (async (job, family) => {
+      printer ??= await chromium.launch(); // PDFs need a hidden browser, even with --show
+      return writeLetter(printer, { job, family, content: read(letters), profile: read(path.join(dir, 'profile.json')), dir: path.join(dir, 'letters') });
+    });
     const submit = process.argv.includes('--submit');
     const out = await run({
       cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
-      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir,
-      launch: () => require('playwright').chromium.launch({ headless: !process.argv.includes('--show') }),
+      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir, makeLetter,
+      launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
+    await printer?.close();
     const text = render(out);
     fs.writeFileSync(path.join(dir, `report-${new Date().toLocaleDateString('en-CA')}-${Date.now()}.txt`), text);
     console.log(text);

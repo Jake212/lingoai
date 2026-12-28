@@ -23,6 +23,8 @@ This repository is public. Everything personal goes in `private/`, which git ign
 
 - `private/profile.json`: your details, resumes and saved answers
 - `private/resumes/`: the PDFs
+- `private/letter.json`: cover letter wording. The bot fills in the job, picks the three best-matching
+  strengths and saves each PDF in `private/letters/`. Add a sentence per employer under `companyReasons`.
 - `private/.env`: email settings. For Gmail, use an app password, not your normal one:
 
       JOBBOT_SMTP_USER=you@gmail.com

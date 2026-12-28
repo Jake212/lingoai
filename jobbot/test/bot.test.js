@@ -89,6 +89,17 @@ test('matches differently worded options', () => {
   assert.equal(choose(['White', 'Black/African American'], answer('Race/ethnicity', p, usJob)), 1);
   assert.equal(choose(['White', 'Black or African American'], answer('Race', p, usJob)), 1);
 });
+test('cover letter fills in the job and picks matching strengths', () => {
+  const { compose } = require('../lib/letter');
+  const b = (heading, match) => ({ heading, match, families: [], text: 't' });
+  const content = { greeting: 'Dear {company}', intro: '{title} at {company}: {focus}', leadIn: '', focus: { ai: 'F' }, companyReasons: { Acme: 'special' }, defaultReason: 'd', closing: '',
+    strengths: [b('A', 'zzz'), b('B', 'fraud'), b('C', 'loan'), b('D', 'credit')] };
+  const l = compose({ company: 'Acme, Inc', title: 'Fraud Lead (New York)', text: 'loan credit loan' }, 'ai', content);
+  assert.equal(l.intro, 'Fraud Lead at Acme: F');
+  assert.deepEqual(l.strengths.map((x) => x.heading), ['B', 'C', 'D']);
+  assert.equal(l.why, 'special');
+  assert.throws(() => compose({ company: 'A', title: 'T' }, 'nope', content), /focus/);
+});
 test('30-day rule', () => {
   let now = Date.parse('2026-12-01T12:00:00Z');
   const l = new Ledger(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'l.json'), () => now);
@@ -102,7 +113,7 @@ test('30-day rule', () => {
 
 const form = (extra) => `<form action="/confirmation" method="get">
 <label for=f>First Name *</label><input id=f name=f required><label for=e>Email *</label><input id=e name=e required>
-<label for=r>Resume</label><input type=file id=resume name=resume>
+<label for=r>Resume</label><input type=file id=resume name=resume><label for=cover>Cover Letter</label><input type=file id=cover name=cover>
 <label for=s>Will you require sponsorship? *</label><select id=s name=s required><option value="">Select</option><option>Yes</option><option>No</option></select>
 <fieldset><legend>Race</legend><label><input type=radio name=race value=w>White</label><label><input type=radio name=race value=b>Black or African American</label></fieldset>
 <label id=vl>Veteran status</label><input role=combobox aria-labelledby=vl onclick="o.hidden=false"><div id=o hidden><div role=option onclick="v.value=this.innerText;o.hidden=true">I don't wish to answer</div></div><input type=hidden id=v name=vet>
@@ -127,7 +138,7 @@ test('end to end on a mock form: limit, snags, no repeats', async () => {
   fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
   const jobs = [...Array(12).keys()].map((i) => ({ id: i, company: `Co${i}`, title: 'Credit Operations Manager', location: 'New York', text: '', url: `${base}/${i}`, applyUrl: `${base}/${i}` }));
   jobs.push({ ...jobs[1], company: 'Stripe' });
-  const go = () => run({ cfg, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir,
+  const go = () => run({ cfg, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir, makeLetter: async () => path.join(dir, 'cv.pdf'),
     sources: { greenhouse: async () => jobs, salaryOf: async () => [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }] },
     launch: () => require('playwright').chromium.launch() });
   try {
@@ -136,6 +147,8 @@ test('end to end on a mock form: limit, snags, no repeats', async () => {
     assert.match(a.snags[0].why, /Why us/);
     assert.equal(hits.length, 7);
     assert.equal(hits[0].get('s'), 'No');
+    assert.equal(hits[0].get('resume'), 'Test_Person_Resume.pdf');
+    assert.equal(hits[0].get('cover'), 'Test_Person_Cover_Letter.pdf');
     assert.equal(hits[0].get('race'), 'b');
     assert.match(hits[0].get('vet'), /wish/);
     assert.equal((await go()).applied.length, 0);

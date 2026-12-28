@@ -53,7 +53,7 @@ async function salaryOf(job) {
 }
 async function requiredQuestions(job) {
   const d = await getJson(`${API}/${encodeURIComponent(job.board)}/jobs/${job.id}?questions=true`);
-  return (d.questions || []).filter((q) => q.required).map((q) => q.label.replace(/\s+/g, ' ').trim()).filter((q) => !/^(resume|cv)\b/i.test(q));
+  return (d.questions || []).filter((q) => q.required).map((q) => q.label.replace(/\s+/g, ' ').trim()).filter((q) => !/^(resume|cv|cover letter)\b/i.test(q));
 }
 
 const SITE = 'https://www.builtinnyc.com';
