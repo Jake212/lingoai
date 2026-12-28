@@ -15,15 +15,26 @@ function pickResume(profile, wanted) {
   return { name: r.fallback, file: profile.resumes[r.fallback].file, why: `${wanted} resume on hold: ${r.hold}` };
 }
 
-async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter }) {
+async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [] }) {
   const out = { submit, limit: cfg.dailyLimit, applied: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
-  const boards = await pool(cfg.greenhouseBoards, (b) => sources.greenhouse(b));
-  const jobs = boards.flatMap((r, i) => {
+  // Links you give are your choice, so they skip the role, salary and per-company filters.
+  const chosen = links.map((l) => {
+    const m = l.match(/greenhouse\.io\/([\w-]+)\/jobs\/(\d+)/);
+    if (!m) throw new Error(`Not a Greenhouse job link: ${l}`);
+    return { board: m[1], id: Number(m[2]) };
+  });
+  const names = chosen.length ? [...new Set(chosen.map((c) => c.board))] : cfg.greenhouseBoards;
+  const boards = await pool(names, (b) => sources.greenhouse(b));
+  let jobs = boards.flatMap((r, i) => {
     if (r.status === 'fulfilled') return r.value;
-    out.errors.push(`${cfg.greenhouseBoards[i]}: ${r.reason.cause?.message || r.reason.message}`);
+    out.errors.push(`${names[i]}: ${r.reason.cause?.message || r.reason.message}`);
     return [];
   });
-  if (sources.builtin) {
+  if (chosen.length) {
+    for (const c of chosen) if (!jobs.some((j) => j.board === c.board && j.id === c.id)) out.errors.push(`${c.board} job ${c.id} is no longer listed`);
+    jobs = jobs.filter((j) => chosen.some((c) => c.board === j.board && c.id === j.id));
+  }
+  if (sources.builtin && !chosen.length) {
     try {
       const found = await sources.builtin((title) => classify({ title }));
       out.leads = found.filter((j) => classify(j) && region(j.location) && !cfg.excludeCompanies.includes(j.company.toLowerCase()) && salaryCheck(j.ranges, cfg, j.location).ok)
@@ -34,9 +45,12 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   const fits = [];
   for (const job of jobs) {
     job.region = region(job.location);
-    const c = classify(job);
+    const c = classify(job) || (chosen.length ? { resume: 'operations', score: 0 } : null);
     if (!c || !job.region || cfg.excludeCompanies.includes(job.company.toLowerCase()) || seen.has(keyOf(job))) continue;
-    if (ledger.recentlyApplied(job, cfg.reapplyAfterDays)) continue;
+    if (ledger.recentlyApplied(job, cfg.reapplyAfterDays)) {
+      if (chosen.length) out.errors.push(`${job.title}, ${job.company}: already applied within ${cfg.reapplyAfterDays} days`);
+      continue;
+    }
     seen.add(keyOf(job));
     fits.push({ job, ...c });
   }
@@ -53,10 +67,10 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
     for (const f of fits) {
       const used = submit ? ledger.countToday() : out.planned.length;
       if (used >= cfg.dailyLimit || out.snags.length >= cfg.maxSnagsPerRun) break;
-      if ((perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
+      if (!chosen.length && (perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
-      if (!pay.ok) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
+      if (!pay.ok && !chosen.length) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
       f.job.payTop = pay.top;
       f.job.remote = f.job.region === 'US' && /remote/i.test(f.job.location);
       const cv = pickResume(profile, f.resume);
@@ -68,7 +82,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
         open = asked.filter((q) => !answer(q, profile, f.job));
         days = Math.max(0, ...asked.map(officeDays));
       } catch { /* the form itself is checked again before submitting */ }
-      if (profile.maxOfficeDays && days > profile.maxOfficeDays) {
+      if (profile.maxOfficeDays && days > profile.maxOfficeDays && !chosen.length) {
         out.skipped.push({ ...entry, why: `wants ${days} office days a week` });
         continue;
       }
@@ -113,7 +127,7 @@ async function main() {
     const submit = process.argv.includes('--submit');
     const out = await run({
       cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
-      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir, makeLetter,
+      ledger: new Ledger(path.join(dir, 'ledger.json')), sources: require('./lib/sources'), submit, dir, makeLetter, links: process.argv.filter((a) => a.startsWith('https://')),
       launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
     await printer?.close();

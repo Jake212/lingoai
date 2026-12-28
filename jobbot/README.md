@@ -36,6 +36,11 @@ This repository is public. Everything personal goes in `private/`, which git ign
     npm run apply              # really applies
     npm run apply -- --show    # really applies, with the browser visible
 
+To use specific Greenhouse jobs instead of searching, add their links. These skip the salary and role
+filters, but the daily limit and 30-day rule still apply:
+
+    npm run apply -- --show https://job-boards.greenhouse.io/company/jobs/123
+
 Watch the first real run with `--show`, and check that confirmation emails arrive, before scheduling it.
 
 To run daily at 9:10 on a Mac or Linux, add this with `crontab -e` (use the path `which node` prints).

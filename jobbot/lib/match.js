@@ -37,16 +37,20 @@ function salaryFromText(text = '') {
   const money = String.raw`(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d+)?\s*(k)?`;
   const re = new RegExp(String.raw`([$£€])\s*${money}\s*(?:usd|gbp|eur)?\s*(?:-|–|—|to)\s*[$£€]?\s*${money}`, 'gi');
   const out = [];
+  let last = 0;
   for (const m of text.matchAll(re)) {
+    // The words just before a range often say which states it covers.
+    const label = text.slice(Math.max(last, m.index - 80), m.index);
+    last = m.index + m[0].length;
     const kilo = m[3] || m[5];
     const num = (s) => Number(s.replace(/,/g, '')) * (kilo ? 1000 : 1);
     const min = num(m[2]);
     const max = num(m[4]);
     if (max < min) continue;
     const after = text.slice(m.index + m[0].length, m.index + m[0].length + 30);
-    if (min >= 30000) out.push({ min, max, currency: CURRENCY[m[1]], unit: 'year' });
+    if (min >= 30000) out.push({ min, max, currency: CURRENCY[m[1]], unit: 'year', label });
     else if (min >= 15 && max < 1000 && /^\W*(usd)?\W*(per |an |\/ ?)?(hour|hr)/i.test(after)) {
-      out.push({ min, max, currency: CURRENCY[m[1]], unit: 'hour' });
+      out.push({ min, max, currency: CURRENCY[m[1]], unit: 'hour', label });
     }
   }
   return out;
@@ -56,7 +60,7 @@ function salaryFromText(text = '') {
 // Jobs that would mean moving must also reach relocateAbove.
 function salaryCheck(ranges, cfg, location = 'New York') {
   if (!ranges.length) return { ok: false, why: 'salary not listed' };
-  const ny = ranges.filter((r) => NY.test(r.label || ''));
+  const ny = ranges.filter((r) => /new york|\bNYC?\b/i.test(r.label || ''));
   const pool = ny.length ? ny : ranges;
   const tops = [];
   for (const r of pool) {

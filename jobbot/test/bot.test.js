@@ -100,6 +100,17 @@ test('cover letter fills in the job and picks matching strengths', () => {
   assert.equal(l.why, 'special');
   assert.throws(() => compose({ company: 'A', title: 'T' }, 'nope', content), /focus/);
 });
+test('uses the New York range when ranges vary by state', () => {
+  const pay = 'USA base pay range (CA, WA, NY, NJ, CT) per year: $130,000 - $180,000 USA base pay range (all other U.S. states) per year: $115,000 - $165,000';
+  assert.deepEqual(salaryCheck(salaryFromText(pay), cfg, 'Remote US'), { ok: true, top: 180000 });
+});
+test('job links limit the run to those jobs', async () => {
+  const jobs = [1, 2].map((id) => ({ id, board: 'acme', company: 'Acme', title: `Office Helper ${id}`, location: 'Remote US', text: '', url: '' }));
+  const r = await run({ cfg, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent'), links: ['https://job-boards.greenhouse.io/acme/jobs/2', 'https://job-boards.greenhouse.io/acme/jobs/9'],
+    sources: { greenhouse: async () => jobs, salaryOf: async () => [] } });
+  assert.deepEqual(r.planned.map((x) => x.job.id), [2]);
+  assert.match(r.errors[0], /9 is no longer listed/);
+});
 test('30-day rule', () => {
   let now = Date.parse('2026-12-01T12:00:00Z');
   const l = new Ledger(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'l.json'), () => now);
