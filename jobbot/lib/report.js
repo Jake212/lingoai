@@ -11,7 +11,7 @@ function render(r) {
     + section('NEEDS AN ANSWER FROM YOU (or apply by hand)', r.snags)
     + section('SKIPPED (too many office days)', r.skipped)
     + section('BUILT IN NYC LEADS (apply by hand)', r.leads)
-    + section('GOOD FIT, SALARY NOT LISTED (not applied)', r.unlisted.slice(0, 15))
+    + section('GOOD FIT, PAY COULD NOT BE CHECKED (not applied)', r.unlisted.slice(0, 15))
     + (r.errors.length ? `SOURCE PROBLEMS\n${r.errors.map((e) => `- ${e}`).join('\n')}\n` : '');
 }
 

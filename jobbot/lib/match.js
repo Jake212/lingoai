@@ -35,23 +35,30 @@ function classify(job) {
 const CURRENCY = { $: 'USD', '£': 'GBP', '€': 'EUR' };
 function salaryFromText(text = '') {
   const money = String.raw`(\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d+)?\s*(k)?`;
-  const re = new RegExp(String.raw`([$£€])\s*${money}\s*(?:usd|gbp|eur)?\s*(?:-|–|—|to)\s*[$£€]?\s*${money}`, 'gi');
+  const re = new RegExp(String.raw`([$£€])\s*${money}\s*(?:usd|gbp|eur)?\s*((?:\/|per |an )\s*(?:year|yr|annum|hour|hr))?\s*(?:-|–|—|to|and)\s*[$£€]?\s*${money}`, 'gi');
   const out = [];
   let last = 0;
   for (const m of text.matchAll(re)) {
     // The words just before a range often say which states it covers.
     const label = text.slice(Math.max(last, m.index - 80), m.index);
     last = m.index + m[0].length;
-    const kilo = m[3] || m[5];
+    const kilo = m[3] || m[6];
     const num = (s) => Number(s.replace(/,/g, '')) * (kilo ? 1000 : 1);
     const min = num(m[2]);
-    const max = num(m[4]);
+    const max = num(m[5]);
     if (max < min) continue;
     const after = text.slice(m.index + m[0].length, m.index + m[0].length + 30);
-    if (min >= 30000) out.push({ min, max, currency: CURRENCY[m[1]], unit: 'year', label });
-    else if (min >= 15 && max < 1000 && /^\W*(usd)?\W*(per |an |\/ ?)?(hour|hr)/i.test(after)) {
+    if (min >= 15000) out.push({ min, max, currency: CURRENCY[m[1]], unit: 'year', label });
+    else if (min >= 15 && max < 1000 && (/h/i.test(m[4] || '') || /^\W*(usd)?\W*(per |an |\/ ?)?(hour|hr)/i.test(after))) {
       out.push({ min, max, currency: CURRENCY[m[1]], unit: 'hour', label });
     }
+  }
+  if (out.length) return out;
+  // A single figure, such as "salary starting at $95,000".
+  const one = new RegExp(String.raw`\b(?:salary|compensation|pay|starting (?:at|from)|earn|base)\b[^.$£€]{0,60}([$£€])\s*${money}\s*(?:usd|gbp|eur)?\s*((?:\/|per |an )\s*(?:hour|hr))?`, 'gi');
+  for (const m of text.matchAll(one)) {
+    const n = Number(m[2].replace(/,/g, '')) * (m[3] ? 1000 : 1);
+    if (m[4] ? n >= 15 && n < 1000 : n >= 30000 && n < 1000000) out.push({ min: n, max: n, currency: CURRENCY[m[1]], unit: m[4] ? 'hour' : 'year', label: '' });
   }
   return out;
 }
@@ -59,7 +66,7 @@ function salaryFromText(text = '') {
 // Ranges must start at the floor and reach the target. A New York range wins if one is labelled.
 // Jobs that would mean moving must also reach relocateAbove.
 function salaryCheck(ranges, cfg, location = 'New York') {
-  if (!ranges.length) return { ok: false, why: 'salary not listed' };
+  if (!ranges.length) return cfg.applyIfSalaryUnlisted ? { ok: true, unlisted: true } : { ok: false, why: 'salary not listed' };
   const ny = ranges.filter((r) => /new york|\bNYC?\b/i.test(r.label || ''));
   const pool = ny.length ? ny : ranges;
   const tops = [];

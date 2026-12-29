@@ -37,6 +37,14 @@ test('salary floor', () => {
   assert.ok(ok('$120,000 - $180,000'));
   assert.ok(!ok('$110,000 - $180,000'));
   assert.ok(!ok('$120,000 - $125,000'));
+  const read = (t) => salaryFromText(t).map((r) => [r.min, r.max, r.unit]);
+  assert.deepEqual(read('range for this role is $86,700/year to $102,000/year in Denver'), [[86700, 102000, 'year']]);
+  assert.deepEqual(read('is $104,762.50/year to $123,250/year in Denver'), [[104762, 123250, 'year']]);
+  assert.deepEqual(read('is $20.95/hr to $23.84/hr in Denver'), [[20, 23, 'hour']]);
+  assert.deepEqual(read('between $106,930/yr to $135,235/yr'), [[106930, 135235, 'year']]);
+  assert.deepEqual(read('💰£28,100 - £35,525 + awards'), [[28100, 35525, 'year']]);
+  assert.deepEqual(read('💶 Starting at €54,000 + incentive awards'), [[54000, 54000, 'year']]);
+  assert.deepEqual(read('Monthly contribution up to $200 to help you pay off your student loans'), []);
   const at = (t, l) => salaryCheck(salaryFromText(t), cfg, l).ok;
   assert.ok(!at('$140,000 - $170,000', 'Austin, TX'));
   assert.ok(at('$140,000 - $190,000', 'Austin, TX'));
@@ -104,6 +112,17 @@ test('cover letter fills in the job and picks matching strengths', () => {
 test('uses the New York range when ranges vary by state', () => {
   const pay = 'USA base pay range (CA, WA, NY, NJ, CT) per year: $130,000 - $180,000 USA base pay range (all other U.S. states) per year: $115,000 - $165,000';
   assert.deepEqual(salaryCheck(salaryFromText(pay), cfg, 'Remote US'), { ok: true, top: 180000 });
+});
+test('jobs with no listed salary are allowed, after jobs with known pay', async () => {
+  const c = { ...cfg, applyIfSalaryUnlisted: true };
+  assert.ok(salaryCheck([], c, 'Denver, CO').ok);
+  assert.ok(!salaryCheck(salaryFromText('$90,000 - $100,000'), c).ok);
+  const jobs = [['Credit Operations Risk Manager', 'New York, NY'], ['Operations Manager', 'Remote US'], ['Risk Operations Specialist', 'Denver, CO']]
+    .map(([title, location], id) => ({ id, board: 'acme', company: `Acme${id}`, title, location, text: '', url: '' }));
+  const r = await run({ cfg: c, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent'),
+    sources: { greenhouse: async (b) => (b === cfg.greenhouseBoards[0] ? jobs : []), salaryOf: async (j) => (j.id === 1 ? [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }] : []) } });
+  assert.deepEqual(r.planned.map((x) => x.job.id), [1, 0, 2]);
+  assert.match(r.planned[1].why, /salary not listed/);
 });
 test('job links limit the run to those jobs', async () => {
   const jobs = [1, 2].map((id) => ({ id, board: 'acme', company: 'Acme', title: `Office Helper ${id}`, location: 'Remote US', text: '', url: '' }));

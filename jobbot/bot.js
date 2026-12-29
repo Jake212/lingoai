@@ -81,11 +81,12 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       if (!chosen.length && (perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
+      if (pay.unlisted && !f.last && !chosen.length) { fits.push({ ...f, last: true }); continue; } // jobs with known pay go first
       if (!pay.ok && !chosen.length) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
       f.job.payTop = pay.top;
       f.job.remote = f.job.region === 'US' && /remote/i.test(f.job.location);
       const cv = pickResume(profile, f.resume);
-      const entry = { job: f.job, resume: cv.name, why: cv.why };
+      const entry = { job: f.job, resume: cv.name, why: [pay.unlisted && 'salary not listed', cv.why].filter(Boolean).join('; ') };
       let open = [];
       let days = 0;
       try {
@@ -106,7 +107,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
         browser ??= await launch();
         const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
         ledger.finish(row, r.status);
-        (r.status === 'applied' ? out.applied : out.blocked).push({ ...entry, why: r.why || cv.why });
+        (r.status === 'applied' ? out.applied : out.blocked).push({ ...entry, why: r.why || entry.why });
       } catch (e) {
         if (row) ledger.finish(row, 'unconfirmed');
         else perCompany[f.job.company]--;
