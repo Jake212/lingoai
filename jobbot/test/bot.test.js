@@ -215,6 +215,28 @@ test('end to end on a mock form: limit, snags, no repeats', async () => {
   } finally { srv.close(); }
 });
 
+test('reloads and refills when the page wipes the answers', async () => {
+  for (const wipes of [1, 9]) {
+    let views = 0;
+    const srv = http.createServer((q, s) => {
+      s.setHeader('content-type', 'text/html');
+      if (q.url.startsWith('/confirmation')) return s.end('Thank you for applying');
+      if (q.method === 'GET') views++;
+      s.end(form('') + (views <= wipes ? '<script>setInterval(() => document.querySelectorAll("input[type=text],input[type=email],input:not([type]),textarea").forEach((e) => { e.value = ""; }), 20)</script>' : ''));
+    }).listen(0);
+    const url = `http://127.0.0.1:${srv.address().port}/acme`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+    fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+    const job = { id: 5, board: 'acme', company: 'Acme', title: 'Credit Manager', location: 'New York', text: '', url, applyUrl: url };
+    const ledger = new Ledger(path.join(dir, 'l.json'));
+    try {
+      const r = await run({ cfg, profile, ledger, submit: true, dir, sources: { greenhouse: async () => [job], salaryOf: async () => [{ min: 150000, max: 160000, currency: 'USD', unit: 'year' }] },
+        launch: () => require('playwright').chromium.launch() });
+      assert.equal(r.applied.length, wipes === 1 ? 1 : 0);
+      if (wipes === 9) { assert.match(r.blocked[0].why, /kept clearing.*try again next run/); assert.equal(views, 3); assert.equal(ledger.countToday(), 0); }
+    } finally { srv.close(); }
+  }
+});
 test('human checks: waits when visible, otherwise reports not submitted', async () => {
   const srv = http.createServer((q, s) => {
     s.setHeader('content-type', 'text/html');

@@ -111,7 +111,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       } catch (e) {
         if (row) ledger.finish(row, 'unconfirmed');
         else perCompany[f.job.company]--;
-        out.blocked.push({ ...entry, why: e instanceof Snag ? e.message : `unexpected error: ${e.message.split('\n')[0]}` });
+        out.blocked.push({ ...entry, why: `${e instanceof Snag ? e.message : `unexpected error: ${e.message.split('\n')[0]}`}${row ? '' : '. Not sent. The bot will try again next run, so if you apply yourself, log it first.'}` });
       }
     }
   } finally { await browser?.close(); }

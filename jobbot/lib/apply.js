@@ -3,6 +3,7 @@ const fs = require('fs');
 const { answer, choose } = require('./answers');
 
 class Snag extends Error {}
+class Wiped extends Snag {} // the page cleared answers we had typed; worth another try
 
 const CONTROLS = 'input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select';
 
@@ -97,11 +98,16 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
     if (!done && f.required) missing.push(label || 'an unlabelled required question');
   }
   // Never submit if the page dropped something we typed.
+  const wiped = [];
   for (const el of await page.locator(CONTROLS).all()) {
     const f = await el.evaluate(describe);
-    if (f.required && f.shown && !f.combo && !f.value && !['radio', 'checkbox', 'file'].includes(f.type)) missing.push(f.label.replace(/\*/g, '').trim() || 'an unlabelled required question');
+    if (f.required && f.shown && !f.combo && !f.value && !['radio', 'checkbox', 'file'].includes(f.type)) {
+      const label = f.label.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+      (answer(label, profile, job)?.text ? wiped : missing).push(label || 'an unlabelled required question');
+    }
   }
   if (missing.length) throw new Snag(`needs your answer: ${[...new Set(missing)].join(' | ')}`);
+  if (wiped.length) throw new Wiped(`the page kept clearing: ${wiped.join(' | ')}`);
   return uploads;
 }
 
@@ -111,13 +117,18 @@ const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="cha
 async function applyTo(browser, opts, beforeSubmit) {
   const page = await browser.newPage();
   try {
-    const res = await page.goto(opts.job.applyUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    if (res && !res.ok()) throw new Snag(`application page returned HTTP ${res.status()}`);
-    await page.locator('input[type=file]').first().waitFor({ state: 'attached', timeout: 20000 })
-      .catch(() => { throw new Snag('no application form on the page'); });
-    // Text typed before the page finishes loading gets wiped.
-    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
-    const uploads = await fillForm(page, opts);
+    let uploads;
+    for (let tries = 1; !uploads; tries++) {
+      const go = { waitUntil: 'domcontentloaded', timeout: 45000 };
+      const res = tries === 1 ? await page.goto(opts.job.applyUrl, go) : await page.reload(go);
+      if (res && !res.ok()) throw new Snag(`application page returned HTTP ${res.status()}`);
+      await page.locator('input[type=file]').first().waitFor({ state: 'attached', timeout: 20000 })
+        .catch(() => { throw new Snag('no application form on the page'); });
+      // Text typed before the page finishes loading gets wiped.
+      await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+      if (tries > 1) await page.waitForTimeout(2000);
+      try { uploads = await fillForm(page, opts); } catch (e) { if (!(e instanceof Wiped) || tries === 3) throw e; }
+    }
     for (const [name, kind] of uploads) await uploadDone(page, name, kind);
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     const submit = page.getByRole('button', { name: /submit( application)?/i });
