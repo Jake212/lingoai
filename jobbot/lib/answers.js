@@ -23,6 +23,7 @@ function answer(label, p, job) {
   const q = label.replace(/\s+/g, ' ').trim();
   for (const c of p.customAnswers || []) {
     if (c.company && c.company.toLowerCase() !== (job.company || '').toLowerCase()) continue;
+    if (c.region && c.region !== job.region) continue;
     if (new RegExp(c.question, 'i').test(q)) return { text: c.answer, pick: [new RegExp(`^${c.answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i')] };
   }
   const text = (v) => (v ? { text: v, pick: [new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')] } : null);
@@ -49,7 +50,7 @@ function answer(label, p, job) {
     return null; // two questions in one, or unfamiliar wording
   }
   if (/hispanic|latin[oax]/i.test(q)) return p.hispanic === false ? { pick: NO } : { pick: DECLINE };
-  if (/\brace\b|ethnicit/i.test(q)) return { pick: p.race ? [new RegExp(p.race.replace(/ or /i, '\\s*(?:or|/|and)\\s*'), 'i')] : DECLINE };
+  if (/\brace\b|ethnicit/i.test(q)) return { pick: p.race ? [new RegExp(p.race.replace(/ or /i, '\\s*(?:or|/|and)\\s*'), 'i'), new RegExp(`^${p.race.split(' ')[0]}\\b`, 'i')] : DECLINE };
   if (/disabilit/i.test(q)) return { pick: p.disabled === false ? [/^no\b/i, /do not have a disability/i] : DECLINE };
   if (/gender|veteran|military|sexual orientation|lgbt|pronoun/i.test(q)) return { pick: DECLINE };
 

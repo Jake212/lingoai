@@ -68,6 +68,19 @@ test('company-specific answers stay with that company', () => {
   assert.equal(answer('Why us?', p, { ...usJob, company: 'Figma' }).text, 'Because');
   assert.equal(answer('Why us?', p, { ...usJob, company: 'Brex' }), null);
 });
+test('matches short and long race options', () => {
+  const a = answer('How would you describe your race?', { ...profile, race: 'black or african american' }, usJob);
+  const { choose } = require('../lib/answers');
+  assert.equal(choose(['White', 'Black (including African-American)'], a), 1);
+  assert.equal(choose(['White', 'Black/African American'], a), 1);
+  assert.equal(choose(['White', 'Asian'], a), -1);
+});
+test('saved answers can be limited to a region', () => {
+  const p = { ...profile, customAnswers: [{ company: 'Acme', region: 'NY', question: '^are you willing to work from the office', answer: 'Yes' }] };
+  const q = 'Are you willing to work from the office(s) listed on the job description?';
+  assert.equal(answer(q, p, { company: 'Acme', region: 'NY' }).text, 'Yes');
+  assert.equal(answer(q, p, { company: 'Acme', region: 'US' }), null);
+});
 test('reads a Built In job page', () => {
   const { parseBuiltInJob } = require('../lib/sources');
   const d = { '@type': 'JobPosting', title: 'Credit &amp; Risk Manager', hiringOrganization: { name: 'A' }, jobLocation: { address: { addressLocality: 'New York' } }, baseSalary: { currency: 'USD', value: { minValue: 140000, maxValue: 150000, unitText: 'YEAR' } } };

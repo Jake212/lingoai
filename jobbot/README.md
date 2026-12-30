@@ -58,7 +58,7 @@ On Windows, use Task Scheduler to run `node bot.js --submit` in this folder.
 
 A job is a snag if any required question has no answer. The report lists each question.
 Add answers to `customAnswers` in `profile.json`. `question` is a case-insensitive pattern, and
-`company` (optional) limits an answer to one employer:
+`company` (optional) limits an answer to one employer, and `region` ("NY", "US" or "EU") to one area:
 
     { "question": "how did you hear", "answer": "Company website" }
     { "company": "Figma", "question": "^why do you want", "answer": "..." }
