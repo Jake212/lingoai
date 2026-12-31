@@ -341,6 +341,41 @@ test('stays inside Ashby employers\' application limits', async () => {
   assert.deepEqual(r.planned.map((x) => x.job.company).sort(), ['Fresh', 'Old']);
   assert.equal(r.planned.find((x) => x.job.company === 'Old').job.id, 6);
 });
+test('uses work history for contractor questions and declines marketing', () => {
+  const me = { ...profile, pastEmployers: ['Stripe'], maxOfficeDays: 3 };
+  const t = (q, company = 'Acme') => answer(q, me, { company, region: 'NY' })?.text;
+  for (const q of ['Have you ever worked for our company before?', 'Have you ever provided any contract work for Acme, Inc. or its affiliates?', 'Would you like to receive marketing communications about careers?', 'Can Acme text you updates about your application?']) assert.equal(t(q), 'No', q);
+  assert.equal(t('Have you ever worked for our company before?', 'Stripe'), undefined);
+  assert.equal(t('I agree to receive text messages from Acme'), undefined);
+  assert.equal(t('Hybrid: employees work Tuesdays through Thursdays from our HQ in Manhattan. Are you able to attend the office?'), 'Yes');
+});
+test('says not a protected veteran, and nothing broader', () => {
+  const { choose } = require('../lib/answers');
+  const me = { ...profile, protectedVeteran: false, protectedVeteranSpouse: false };
+  const pick = (q, options, p = me) => options[choose(options, answer(q, p, { company: 'Acme', region: 'NY' }))];
+  const gh = ['I am not a protected veteran', 'I identify as one or more of the classifications of a protected veteran', "I don't wish to answer"];
+  assert.equal(pick('Veteran Status', gh), gh[0]);
+  assert.equal(pick('Veteran Status', gh, profile), gh[2]);
+  assert.equal(pick('Veteran status', ['I am a veteran', 'I am not a veteran', 'Decline to self-identify']), 'Decline to self-identify');
+  assert.equal(pick('Are you a protected veteran?', ['Yes', 'No']), 'No');
+  assert.equal(pick('Are you the spouse of a protected veteran?', ['Yes', 'No']), 'No');
+});
+test('answers address, start date and citizenship questions, and leaves broader ones alone', () => {
+  const { choose } = require('../lib/answers');
+  const me = { ...profile, usCitizen: true, state: 'New York', location: 'New York', street: '1 Test St', zip: '10001', timezone: 'Eastern Time', education: "Bachelor's", startDate: 'After March 1, 2030', restrictiveAgreements: false, governmentOfficial: false, contactEmployer: true };
+  const ask = (q, p = me, region = 'NY') => answer(q, p, { company: 'Acme', region });
+  const t = (q) => ask(q)?.text;
+  assert.deepEqual(['Address Line 1', 'Zip / postal code', "What's your postal code?", 'Home Address Zip Code', 'What is your primary mailing address?', 'When would you be available to start if offered the position?'].map(t),
+    ['1 Test St', '10001', '10001', '10001', '1 Test St, New York, NY 10001', 'After March 1, 2030']);
+  assert.equal(choose(['MST', 'EST'], ask('What timezone do you live in?')), 1);
+  assert.equal(choose(["Associate's", 'Bachelor\u2019s Degree'], ask('What is your highest level of completed education?')), 1);
+  assert.equal(choose(['Green Card', 'United States Citizen'], ask('Which work authorization best describes you?')), 1);
+  assert.equal(choose(['Yes, I am a relative', 'No, I am not a relative'], ask('Are you a close relative of a government official (i.e., child)?')), 1);
+  assert.equal(t('Are you currently bound by any agreements with a current or former employer that may restrict your ability to work for Acme? This includes non-disclosure agreements.'), 'No');
+  for (const q of ['Do you have a non-compete, non-disclosure or non-solicitation agreement?', 'Are you subject to any employment agreements and/or post-employment restrictions?', 'Have you ever worked for the local, state, or federal government?', 'Please indicate your notice period in Months', 'United States', 'Address the main risk']) assert.equal(ask(q), null, q);
+  assert.equal(ask('Do you currently have legal work authorization in the country where this position is based?', me, 'EU'), null);
+  assert.equal(ask('Zip code', profile), null);
+});
 test('spreads applications across companies', async () => {
   const now = () => Date.parse('2026-12-31T12:00:00Z');
   const job = (id, company, title) => ({ id, board: 'x', company, title, location: 'New York', text: '', url: `u${id}` });

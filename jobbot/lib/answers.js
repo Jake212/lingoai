@@ -14,6 +14,7 @@ function officeDays(q) {
   if (!/office|in.person|on.?site|hybrid|flexwork/i.test(q)) return null;
   const pct = q.match(/(\d{1,3})\s*%/);
   if (pct) return Number(pct[1]) / 20;
+  if (/tuesdays? (through|to) thursdays?/i.test(q)) return 3;
   const m = q.match(/\b(\d|one|two|three|four|five)\s*(?:\+|x|times|(?:full )?days?)/i);
   return m ? NUMBERS[m[1].toLowerCase()] || Number(m[1]) : null;
 }
@@ -30,6 +31,16 @@ function answer(label, p, job) {
   if (q === 'Text message consent') return { pick: NO }; // Ashby's optional text-message box: always declined
   const text = (v) => (v ? { text: v, pick: [new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')] } : null);
 
+  // Facts that follow from being a US citizen, for jobs in the US.
+  if (p.usCitizen && /^\W*are you a us person\W*$/i.test(q)) return yes;
+  if (p.usCitizen && ['NY', 'US'].includes(job.region) && !FOREIGN.test(q)) {
+    if (/^(citizenship status|work authori[sz]ation|which work authori[sz]ation best describes you|your authori[sz]ation to work in the country where you live\b.*)\W*$/i.test(q)) {
+      return { pick: [/^(\(a\) )?(u\.s\.|united states|us) citizen/i, /^i am authori[sz]ed to work for any employer/i, /^i am authori[sz]ed to work in the country due to my nationality/i] };
+    }
+    if (/employment authori[sz]ation that is temporary/i.test(q)) return no;
+    if (/^are you authori[sz]ed to work in the country in which this role is located/i.test(q)) return { text: 'Yes', pick: [/^yes\b/i, /^i am authori[sz]ed to work in the country/i] };
+    if (/^(are you (currently )?legally (allowed|authori[sz]ed) to work in the country|do you currently have legal work authori[sz]ation in the country|if hired, can you produce acceptable evidence of your identity and authori[sz]ation)/i.test(q)) return yes;
+  }
   if (/sponsor|visa|authori[sz]ed|authori[sz]ation|legally (able|eligible|permitted)|eligible to work|right to work/i.test(q)) {
     // One question about needing sponsorship, even if it also says "to work legally".
     const plainSponsor = /^(will|do) you\b[^?]*\brequire\b[^?]*\b(sponsor|visa)/i.test(q) && !/without|authori[sz]ed/i.test(q);
@@ -54,14 +65,21 @@ function answer(label, p, job) {
   if (/hispanic|latin[oax]/i.test(q)) return p.hispanic === false ? { pick: NO } : { pick: DECLINE };
   if (/\brace\b|ethnicit/i.test(q)) return { pick: p.race ? [new RegExp(p.race.replace(/ or /i, '\\s*(?:or|/|and)\\s*'), 'i'), new RegExp(`^${p.race.split(' ')[0]}\\b`, 'i')] : DECLINE };
   if (/disabilit/i.test(q)) return { pick: p.disabled === false ? [/^no\b/i, /do not have a disability/i] : DECLINE };
+  // "Not a protected veteran" is a narrower statement than "not a veteran", so only that is claimed.
+  if (/spouse|partner/i.test(q) && /veteran/i.test(q) && p.protectedVeteranSpouse === false && p.protectedVeteran === false) return { text: 'No', pick: [/^no\b/i, /\bnot\b.*\bspouse/i, ...DECLINE] };
+  if (/veteran/i.test(q) && p.protectedVeteran === false) return { pick: [/\bnot a protected veteran/i, ...(/protected/i.test(q) ? NO : []), ...DECLINE] };
   if (/gender|veteran|military|sexual orientation|lgbt|pronoun/i.test(q)) return { pick: DECLINE };
 
+  // Optional updates and marketing: declined.
+  if (/^(would you like to receive marketing|opt in to receive text|please email me about future|can \w+ text you)/i.test(q)) return no;
   // Arbitration and other terms are always left to the person.
   if (/arbitrat|background check|marketing|text messages?|\bsms\b|talent (pool|community)|future (roles|opportunities)/i.test(q)) return null;
   if (/privacy (notice|policy|statement)|(process|collect|stor)\w*\b.*\b(personal (information|data)|my (data|information|responses))/i.test(q)) return p.acceptPrivacyNotices ? AGREE : null;
   if (/certify|(information|answers|statements).*\b(true|accurate)\b/i.test(q)) return p.certifyTruthful && /true|accurate|truthful/i.test(q) ? AGREE : null;
   if (/consent|acknowledge receipt|confirm receipt|policy/i.test(q)) return null;
 
+  // Asks whether an agreement would stop you taking this job, not whether you have ever signed one.
+  if (/bound by any agreements?\b.*\brestrict your ability to work/i.test(q)) return p.restrictiveAgreements === false ? no : null;
   if (/non.?compete|non.?solicit/i.test(q)) return p.nonCompete === false && !/confidential|non.?disclosure|\bnda\b/i.test(q) ? no : null;
   if (/(salary|compensation|pay)\b.*(expect|desire|require|target)|(expect|desire|target)\w*\b.*(salary|compensation|pay\b)/i.test(q)) {
     if (!p.salaryExpectation || /current|previous|hour/i.test(q) || job.region === 'EU') return null;
@@ -76,9 +94,23 @@ function answer(label, p, job) {
       : { text: 'No', pick: [/^no\b/i, /^(i )?have (not|never) (previously )?(been employed|worked)/i, /^i have (not|never)\b/i] };
   }
 
+  // The same work history answers these, for this company and the others they name.
+  if (p.pastEmployers && employer && !p.pastEmployers.some((e) => e.toLowerCase().startsWith(employer))
+    && (/^have you ever worked for our company before/i.test(q) || /^have you ever provided any contract work for\b/i.test(q)
+      || /^are you currently or have you ever provided services to\b.*\b(consultant|contractor)/i.test(q)
+      || /^are you currently an? \b.*\bemployee\W*$/i.test(q)
+      || /^have you ever been an employee\b.*\bof alphabet\W*$/i.test(q)
+      || /^are you currently employed with or have been employed by deloitte/i.test(q))) return { text: 'No', pick: NO };
+
   if (employer && q.toLowerCase().includes(employer) && /interviewed (at|with|for)/i.test(q) && !/work|employ|appl(y|ied)/i.test(q)) {
     return (p.neverInterviewedAt || []).includes(employer) ? no : null;
   }
+
+  if (/^are you (currently )?(a |an )?(current )?(close relative of a )?government official\b/i.test(q)) {
+    return p.governmentOfficial === false ? { text: 'No', pick: NO } : null;
+  }
+  if (/^may we contact your current employer/i.test(q)) return p.contactEmployer ? yes : null;
+  if (/^(when (can|could|would) you (be available to |be able to )?start\b|(what is your )?(earliest|available|desired) (possible )?start date)/i.test(q)) return p.startDate ? { text: p.startDate } : null;
 
   const inReach = job.region === 'NY' || job.remote || job.payTop > p.relocateAbove;
   const days = officeDays(q);
@@ -89,7 +121,17 @@ function answer(label, p, job) {
   if (/^if you are not .*(nyc|new york)/i.test(q)) return { pick: [/n\/?a|not applicable|already|currently (based|live)/i, /^no$/i] };
   if (/currently (based|live|located|reside).*(nyc|new york)/i.test(q) && !/relocat/i.test(q)) return yes;
   if (/(live in|located in|based in).*relocat/i.test(q) && job.region === 'NY' && (NY.test(q) || !OTHER_CITY.test(q))) return yes;
+  if (/^do you currently reside in the location specified for this role/i.test(q)) return job.region === 'NY' ? yes : null;
   if (/(open|willing) to relocat/i.test(q)) return job.payTop > p.relocateAbove ? yes : null;
+  if (/^(home )?address line 1\W*$|^(street|home) address\W*$/i.test(q)) return p.street ? { text: p.street } : null;
+  if (/^what is your (primary |current )?(mailing|home) address/i.test(q)) return p.street && p.zip ? { text: `${p.street}, New York, NY ${p.zip}` } : null;
+  if (/^(home address )?(zip|postal)\b[^?]*code\b|^what.s your (zip|postal) ?code|zip code of your primary residence/i.test(q)) return p.zip ? { text: p.zip } : null;
+  if (/^(home address |current )?(state|state\/province|province\/state|region \(state\/county\/province\))\W*$|select (the|your) (current )?state (where|of)\b.*resid/i.test(q)) return text(p.state);
+  if (/^(home address |current )city\W*$/i.test(q)) return text(p.location);
+  if (/^home address country\W*$/i.test(q)) return text(p.country);
+  if (/^what time ?zone (do you live|are you)/i.test(q)) return p.timezone ? { text: p.timezone, pick: [/^(est|et|eastern)\b/i] } : null;
+  if (/^please confirm your city, state and time zone/i.test(q)) return p.timezone ? { text: `${p.location}, ${p.state}, ${p.timezone}` } : null;
+  if (/highest level of (completed )?education/i.test(q)) return p.education ? { text: p.education, pick: [new RegExp(`^${p.education.split(/\W/)[0]}\\b`, 'i')] } : null;
   if (/(which|what).*\bstate\b.*(reside|live|located|based)/i.test(q)) return text(p.state);
   if (/which location are you applying/i.test(q)) return { pick: job.region === 'NY' ? [NY] : job.remote ? [/remote/i] : [] };
   if (/where do you (intend|plan) (to work|on working)/i.test(q)) return job.region === 'NY' || job.remote ? text(p.location) : null;
@@ -104,10 +146,10 @@ function answer(label, p, job) {
   if (/^e-?mail/i.test(q)) return text(p.email);
   if (/^(mobile |cell )?phone/i.test(q)) return text(p.phone);
   if (/linked ?in/i.test(q)) return text(p.linkedin);
-  if (/^(location|city|current location)\b|where are you (currently )?(based|located)/i.test(q)) return text(p.location);
+  if (/^(location|city|current location)\b|where are you (currently )?(based|located)|^what is your current location/i.test(q)) return text(p.location);
   if (/^country\W*$|country of residence|(which|what) country (do you (live|reside)|are you (based|located))/i.test(q)) return text(p.country);
-  if (/^(current|most recent)(\/last)? (company|employer)|where have you most recently worked/i.test(q)) return text(p.currentCompany);
-  if (/^(current|most recent) (job )?title/i.test(q)) return text(p.currentTitle);
+  if (/^(current|most recent)(\/last)? (company|employer)|where have you most recently worked|^(who|what) is (your |the name of your )current or most recent employer|^please provide the name of your current \(or most recent\) company/i.test(q)) return text(p.currentCompany);
+  if (/^(what is your )?(current|most recent)( or most recent)? (job )?title/i.test(q)) return text(p.currentTitle);
   return null;
 }
 

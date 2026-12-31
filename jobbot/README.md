@@ -74,7 +74,9 @@ so keep them specific, especially for legal agreements and certifications.
 
 - For US jobs it states US citizenship: authorized, no sponsorship. For European jobs it says
   sponsorship is needed.
-- Gender, veteran status and similar questions get "decline to answer".
+- Gender and similar questions get "decline to answer". Veteran questions do too, unless `protectedVeteran`
+  is false in your profile; then it picks "I am not a protected veteran" where that choice exists.
+- Address, zip, start date, education and time zone come from your profile. Without them, those questions are left to you.
 - CAPTCHAs and emailed codes are left to you. With `--show` the window waits 10 minutes for you to
   finish. Without it, the daily email lists the job first, with its link, the issue and the cover letter,
   so you can apply by hand. Blocked jobs don't count toward the 7, and a run stops after 7 of them.
