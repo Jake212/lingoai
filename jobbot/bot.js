@@ -79,6 +79,8 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       if (chosen.length) out.errors.push(`${job.title}, ${job.company}: already applied within ${cfg.reapplyAfterDays} days`);
       continue;
     }
+    // Spread applications out: a company you just applied to rests before the next one.
+    if (!chosen.length && cfg.companyRestDays && ledger.countCompany(job, cfg.companyRestDays)) continue;
     // Many Ashby employers limit how often you may apply; these are the strictest limits seen.
     const lim = !chosen.length && job.kind === 'ashby' && cfg.ashbyLimits;
     if (lim && (ledger.recentlyApplied(job, lim.sameRoleDays) || ledger.countCompany(job, lim.spacingDays) || ledger.countCompany(job, lim.days) >= lim.perCompany)) continue;

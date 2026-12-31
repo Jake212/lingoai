@@ -341,6 +341,16 @@ test('stays inside Ashby employers\' application limits', async () => {
   assert.deepEqual(r.planned.map((x) => x.job.company).sort(), ['Fresh', 'Old']);
   assert.equal(r.planned.find((x) => x.job.company === 'Old').job.id, 6);
 });
+test('spreads applications across companies', async () => {
+  const now = () => Date.parse('2026-12-31T12:00:00Z');
+  const job = (id, company, title) => ({ id, board: 'x', company, title, location: 'New York', text: '', url: `u${id}` });
+  const jobs = [job(1, 'Busy', 'Credit Manager'), job(2, 'Rested', 'Credit Manager'), job(3, 'New', 'Credit Manager'), job(4, 'New', 'Risk Manager'), job(5, 'Busy Two', 'Credit Manager')];
+  const go = (links = []) => run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, maxPerCompanyPerRun: 1, companyRestDays: 14 }, profile, submit: false, dir: '', links,
+    ledger: new Ledger('/nonexistent', now, [{ company: 'Busy', title: 'Other', appliedAt: '2026-12-20T00:00:00Z' }, { company: 'Rested', title: 'Other', appliedAt: '2026-12-10T00:00:00Z' }]),
+    sources: { greenhouse: async () => jobs, salaryOf: async () => [] } });
+  assert.deepEqual((await go()).planned.map((x) => x.job.company).sort(), ['Busy Two', 'New', 'Rested']);
+  assert.equal((await go(['https://job-boards.greenhouse.io/x/jobs/1'])).planned.length, 1);
+});
 test('reports a refused Ashby form as not submitted', async () => {
   const { r } = await viaForm('ashby', ashbyForm().replace('/thanks', '/check'), {}, () => 'Your form needs corrections: Missing entry for Phone');
   assert.match(r.blocked[0].why, /NOT submitted. The site said: Your form needs corrections.*Phone/);

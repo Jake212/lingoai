@@ -1,7 +1,8 @@
 {
   "dailyLimit": 7,
   "reapplyAfterDays": 30,
-  "maxPerCompanyPerRun": 2,
+  "maxPerCompanyPerRun": 1,
+  "companyRestDays": 14,
   "maxSnagsPerRun": 20,
   "maxSnagsPerCompany": 3,
   "maxFormsReadPerRun": 30,

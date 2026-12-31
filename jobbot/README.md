@@ -79,6 +79,8 @@ so keep them specific, especially for legal agreements and certifications.
   finish. Without it, the daily email lists the job first, with its link, the issue and the cover letter,
   so you can apply by hand. Blocked jobs don't count toward the 7, and a run stops after 7 of them.
 - If a submission can't be confirmed, it counts toward both limits, so it is never sent twice.
+- One application per company per run (`maxPerCompanyPerRun`), then that company rests for 14 days
+  (`companyRestDays`), so applications are spread out. Links you give skip this.
 - Many Ashby employers limit applications. `ashbyLimits` keeps to the strictest limits seen: 2 per company in
   180 days, 15 days apart, and never the same role within a year. Links you give skip this check.
 - Ashby and Lever only show their questions on the form, so the bot opens up to `maxFormsReadPerRun` new forms a

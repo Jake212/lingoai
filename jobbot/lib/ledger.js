@@ -22,7 +22,7 @@ class Ledger {
   }
   // Applications to one company in the last so many days.
   countCompany(job, days) {
-    const company = keyOf({ company: job.company });
+    const company = keyOf({ company: job.company }); // ends in |, so Acme never matches Acme Two
     return [...this.rows, ...this.earlier].filter((r) => r.status !== 'needs-human' && r.key.startsWith(company) && this.now() - r.at < days * DAY).length;
   }
   countToday() {
