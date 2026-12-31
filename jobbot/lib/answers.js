@@ -31,6 +31,13 @@ function answer(label, p, job) {
   if (q === 'Text message consent') return { pick: NO }; // Ashby's optional text-message box: always declined
   const text = (v) => (v ? { text: v, pick: [new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')] } : null);
 
+  // Export-control questions. "Another country that is NOT Iran..." asks something else, so it stays with the person.
+  if ((/\bcuba\b/i.test(q) && /citizen|resident/i.test(q) || /any of the below applies to you\b.*\bsanctions/i.test(q)) && !/additional|\bnot (iran|cuba)|first\?/i.test(q)) {
+    return p.sanctionedCountryTies === false ? { text: 'No', pick: [/^none of the above/i, NO[0]] } : null;
+  }
+  if (p.sanctionedCountryTies === false && p.usCitizen && /^if you selected a response to the prior question other than .none of the above/i.test(q)) {
+    return { pick: [/^(none of the above|n\/?a\b|not applicable)/i, /^u\.?s\.? citizen/i] };
+  }
   // Facts that follow from being a US citizen, for jobs in the US.
   if (p.usCitizen && /^\W*are you a us person\W*$/i.test(q)) return yes;
   if (p.usCitizen && ['NY', 'US'].includes(job.region) && !FOREIGN.test(q)) {
@@ -109,6 +116,8 @@ function answer(label, p, job) {
   if (/^are you (currently )?(a |an )?(current )?(close relative of a )?government official\b/i.test(q)) {
     return p.governmentOfficial === false ? { text: 'No', pick: NO } : null;
   }
+  if (/^can you perform (all of )?(the|these) essential functions of (the|this) (job|role)/i.test(q)) return p.canDoEssentialFunctions ? yes : null;
+  if (/^do you have any outside business activit/i.test(q)) return p.outsideRoles ? yes : null;
   if (/^may we contact your current employer/i.test(q)) return p.contactEmployer ? yes : null;
   if (/^(when (can|could|would) you (be available to |be able to )?start\b|(what is your )?(earliest|available|desired) (possible )?start date)/i.test(q)) return p.startDate ? { text: p.startDate } : null;
 

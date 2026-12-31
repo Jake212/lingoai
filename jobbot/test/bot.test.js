@@ -349,6 +349,18 @@ test('uses work history for contractor questions and declines marketing', () => 
   assert.equal(t('I agree to receive text messages from Acme'), undefined);
   assert.equal(t('Hybrid: employees work Tuesdays through Thursdays from our HQ in Manhattan. Are you able to attend the office?'), 'Yes');
 });
+test('export control, essential functions and outside roles', () => {
+  const { choose } = require('../lib/answers');
+  const me = { ...profile, usCitizen: true, sanctionedCountryTies: false, canDoEssentialFunctions: true, outsideRoles: 'Board member, Test Foundation' };
+  const ask = (q, p = me) => answer(q, p, { company: 'Acme', region: 'NY' });
+  const which = 'Please confirm whether any of the below applies to you. This information will only be used to ensure compliance with U.S. sanctions and export controls.';
+  assert.equal(choose(['Citizen or permanent resident of Cuba', 'None of the above'], ask(which)), 1);
+  assert.equal(ask('Are you a citizen or legal permanent resident of Cuba, Iran, North Korea, Syria or Ukraine (Crimea region)?').text, 'No');
+  assert.equal(ask('Do you hold an ADDITIONAL citizenship of any other country that is NOT Iran, Cuba, Syria or North Korea?'), null);
+  assert.equal(ask('Can you perform these essential functions of the job with reasonable accommodation?').text, 'Yes');
+  assert.equal(ask('Do you have any outside business activity(ies) (advisory, consulting, or board roles) that you would continue?').text, 'Yes');
+  assert.equal(ask('Can you perform the essential functions of this job?', profile), null);
+});
 test('says not a protected veteran, and nothing broader', () => {
   const { choose } = require('../lib/answers');
   const me = { ...profile, protectedVeteran: false, protectedVeteranSpouse: false };
