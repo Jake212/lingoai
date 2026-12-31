@@ -79,15 +79,18 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       if (chosen.length) out.errors.push(`${job.title}, ${job.company}: already applied within ${cfg.reapplyAfterDays} days`);
       continue;
     }
-    // Spread applications out: a company you just applied to rests before the next one.
-    if (!chosen.length && cfg.companyRestDays && ledger.countCompany(job, cfg.companyRestDays)) continue;
     // Many Ashby employers limit how often you may apply; these are the strictest limits seen.
     const lim = !chosen.length && job.kind === 'ashby' && cfg.ashbyLimits;
     if (lim && (ledger.recentlyApplied(job, lim.sameRoleDays) || ledger.countCompany(job, lim.spacingDays) || ledger.countCompany(job, lim.days) >= lim.perCompany)) continue;
     seen.add(keyOf(job));
-    fits.push({ job, ...c });
+    // Spread applications out: companies you applied to lately are tried only when the others run out.
+    const recent = !chosen.length && cfg.companyRestDays ? ledger.countCompany(job, cfg.companyRestDays) : 0;
+    fits.push({ job, ...c, recent });
   }
-  fits.sort((a, b) => b.score - a.score);
+  fits.sort((a, b) => a.recent - b.recent || b.score - a.score);
+  const fresh = fits.filter((f) => !f.recent);
+  const rested = fits.filter((f) => f.recent);
+  const queue = [...fresh];
 
   const addLetter = async (entry, family) => {
     if (!makeLetter) return;
@@ -98,13 +101,15 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   let browser;
   let opened = 0;
   try {
-    for (const f of fits) {
+    for (let i = 0; i < queue.length || rested.length; i++) {
+      if (i === queue.length) queue.push(...rested.splice(0));
+      const f = queue[i];
       const used = submit ? ledger.countToday() : out.planned.length;
       if (used >= cfg.dailyLimit || out.blocked.length >= cfg.maxBlockedPerRun) break;
       if (!chosen.length && (perCompany[f.job.company] || 0) >= (f.job.kind === 'ashby' && cfg.ashbyLimits ? 1 : cfg.maxPerCompanyPerRun)) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
-      if (pay.unlisted && !f.last && !chosen.length) { fits.push({ ...f, last: true }); continue; } // jobs with known pay go first
+      if (pay.unlisted && !f.last && !chosen.length) { queue.push({ ...f, last: true }); continue; } // jobs with known pay go first
       if (!pay.ok && !chosen.length) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
       f.job.payTop = pay.top;
       f.job.remote = f.job.region === 'US' && /remote/i.test(f.job.location);

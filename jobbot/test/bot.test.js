@@ -345,10 +345,12 @@ test('spreads applications across companies', async () => {
   const now = () => Date.parse('2026-12-31T12:00:00Z');
   const job = (id, company, title) => ({ id, board: 'x', company, title, location: 'New York', text: '', url: `u${id}` });
   const jobs = [job(1, 'Busy', 'Credit Manager'), job(2, 'Rested', 'Credit Manager'), job(3, 'New', 'Credit Manager'), job(4, 'New', 'Risk Manager'), job(5, 'Busy Two', 'Credit Manager')];
-  const go = (links = []) => run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, maxPerCompanyPerRun: 1, companyRestDays: 14 }, profile, submit: false, dir: '', links,
+  const go = (links = [], dailyLimit = 3) => run({ cfg: { ...cfg, dailyLimit, applyIfSalaryUnlisted: true, maxPerCompanyPerRun: 1, companyRestDays: 14 }, profile, submit: false, dir: '', links,
     ledger: new Ledger('/nonexistent', now, [{ company: 'Busy', title: 'Other', appliedAt: '2026-12-20T00:00:00Z' }, { company: 'Rested', title: 'Other', appliedAt: '2026-12-10T00:00:00Z' }]),
     sources: { greenhouse: async () => jobs, salaryOf: async () => [] } });
   assert.deepEqual((await go()).planned.map((x) => x.job.company).sort(), ['Busy Two', 'New', 'Rested']);
+  assert.equal((await go([], 7)).planned.map((x) => x.job.company).at(-1), 'Busy'); // only once the others run out
+  assert.equal((await go([], 7)).planned.length, 4);
   assert.equal((await go(['https://job-boards.greenhouse.io/x/jobs/1'])).planned.length, 1);
 });
 test('reports a refused Ashby form as not submitted', async () => {
