@@ -275,3 +275,116 @@ test('human checks: waits when visible, otherwise reports not submitted', async 
     assert.equal(c.applied.length, 1);
   } finally { srv.close(); }
 });
+
+const page = (html, after) => http.createServer((q, s) => {
+  s.setHeader('content-type', 'text/html');
+  if (q.method === 'POST' && q.url.includes('parseResume')) return setTimeout(() => s.end('{}'), 300);
+  if (q.url === '/graphql') return s.end(html.includes('UPLOAD-FAILS') ? '{"errors":[1]}' : '{}');
+  s.end(/^\/(thanks|check)/.test(q.url) ? after(new URL(q.url, 'http://x').searchParams) : html);
+});
+const field = (id, title, inner, req = true) => `<div class="ashby-application-form-field-entry" data-field-path="${id}"><label class="ashby-application-form-question-title ${req ? '_required_x' : ''}" for="${id}">${title}</label>${inner}</div>`;
+const ashbyForm = (extra = '') => `<form action="/thanks">
+${field('n', 'Legal Name', '<input id=n name=n required>')}
+${field('p', 'Phone', '<input id=p name=p required><label><input type=radio name=smsConsent value=y>Yes - I consent</label><label><input type=radio name=smsConsent value=n>No - I do not consent</label>')}
+${field('loc', 'Location', '<input role=combobox oninput="o.hidden=false"><div id=o hidden><div role=option onclick="lv.value=1;o.hidden=true">New York, New York, United States</div></div><input type=hidden id=lv name=loc>')}
+${field('r', 'Resume', `<input type=file id=_systemfield_resume name=resume required onchange="fetch('/graphql',{method:'POST',body:JSON.stringify({variables:{fileHandle:'h'}})})">`)}
+${field('v', 'Will you now or in the future require sponsorship?', '<div class="ashby-application-form-input-yesno"><button type=button onclick="vv.value=1">Yes</button><button type=button onclick="vv.value=0">No</button><input type=checkbox style="display:none"></div><input type=hidden id=vv name=v>')}
+${extra}<button>Submit Application</button></form>`;
+const leverForm = `<form action="/thanks"><ul>
+<li class="application-question"><label><div class="application-label">Resume/CV ✱</div><input type=file name=resume id=resume-upload-input onchange="fetch('/parseResume',{method:'POST'}).then(()=>{nm.value='WRONG'})"></label></li>
+<li class="application-question"><label><div class="application-label">Full name ✱</div><input name=name id=nm required></label></li>
+<li class="application-question"><label><div class="application-label">Current location</div><input name=location id=location-input oninput="d.hidden=false"><div id=d hidden class=dropdown-location onclick="sel.value='ny';event.preventDefault()">New York, NY, USA</div><input type=hidden id=sel name=sel></label></li>
+<li class="application-question custom-question"><div class="application-label">Are you legally authorized to work in the US?<span>✱</span></div><label><input type=radio name=c1 value=y required>Yes</label><label><input type=radio name=c1 value=n required>No</label></li>
+</ul><button>Submit application</button></form>`;
+async function viaForm(kind, html, extra = {}, after = () => 'Your application was successfully submitted.') {
+  const sent = [];
+  const srv = page(html, (p) => { sent.push(p); return after(p); }).listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}/apply`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+  fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+  const job = { id: 'a', kind, board: 'acme', company: 'Acme', title: 'Credit Manager', location: 'New York', text: '', url, applyUrl: url, ranges: [] };
+  const asks = {};
+  try {
+    const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, greenhouseBoards: [], ashbyBoards: kind === 'ashby' ? { acme: 'Acme' } : {}, leverBoards: kind === 'lever' ? { acme: 'Acme' } : {} }, profile: { ...profile, location: 'New York' },
+      ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir, asks, sources: { [kind]: async () => [job], salaryOf: async () => [] }, launch: () => require('playwright').chromium.launch(), ...extra });
+    return { r, sent, asks: asks[url] };
+  } finally { srv.close(); }
+}
+test('fills an Ashby form, declining text messages', async () => {
+  const { r, sent } = await viaForm('ashby', ashbyForm());
+  assert.equal(r.applied.length, 1, JSON.stringify([r.blocked, r.snags, r.errors]));
+  assert.deepEqual(['n', 'smsConsent', 'loc', 'v'].map((k) => sent[0].get(k)), ['Test Person', 'n', '1', '0']);
+});
+test('an Ashby question without an answer is reported before anything is uploaded', async () => {
+  const { r, sent, asks } = await viaForm('ashby', ashbyForm(field('w', 'Why Acme?', '<textarea id=w></textarea>')));
+  assert.equal(sent.length, 0);
+  assert.match(r.snags[0].why, /needs your answer: Why Acme\?$/);
+  assert.ok(asks.includes('Will you now or in the future require sponsorship?'));
+});
+test('never submits an Ashby form when the resume did not upload', async () => {
+  const { r, sent } = await viaForm('ashby', `${ashbyForm()}<!-- UPLOAD-FAILS -->`);
+  assert.equal(sent.length, 0);
+  assert.match(r.blocked[0].why, /resume upload did not finish.*Not sent/);
+});
+test('sees required Ashby checkbox groups', async () => {
+  const { r, sent } = await viaForm('ashby', ashbyForm('<div data-field-path="m"><fieldset><label class="ashby-application-form-question-title _required_x">Why us? Select all.</label><label><input type=checkbox name="Mission">Mission</label><label><input type=checkbox name="Culture">Culture</label></fieldset></div>'));
+  assert.equal(sent.length, 0);
+  assert.match(r.snags[0].why, /Why us\? Select all\./);
+});
+test('stays inside Ashby employers\' application limits', async () => {
+  const now = () => Date.parse('2026-12-28T12:00:00Z');
+  const job = (id, company, title) => ({ id, kind: 'ashby', board: 'x', company, title, location: 'New York', text: '', url: `u${id}`, ranges: [] });
+  const jobs = [job(1, 'Fresh', 'Risk Manager'), job(2, 'Fresh', 'Credit Manager'), job(3, 'Recent', 'Risk Manager'), job(4, 'Full', 'Risk Manager'), job(5, 'Old', 'Risk Manager'), job(6, 'Old', 'Credit Manager')];
+  const earlier = [['Recent', 'Other', '2026-12-20'], ['Full', 'A', '2026-10-01'], ['Full', 'B', '2026-11-01'], ['Old', 'Risk Manager', '2026-06-01']].map(([company, title, appliedAt]) => ({ company, title, appliedAt }));
+  const r = await run({ cfg: { ...cfg, greenhouseBoards: [], ashbyBoards: { x: 'X' }, ashbyLimits: { perCompany: 2, days: 180, spacingDays: 15, sameRoleDays: 365 }, applyIfSalaryUnlisted: true }, profile, submit: false, dir: '',
+    ledger: new Ledger('/nonexistent', now, earlier), asks: Object.fromEntries(jobs.map((j) => [j.url, ['Legal Name']])), sources: { ashby: async () => jobs, salaryOf: async () => [] } });
+  assert.deepEqual(r.planned.map((x) => x.job.company).sort(), ['Fresh', 'Old']);
+  assert.equal(r.planned.find((x) => x.job.company === 'Old').job.id, 6);
+});
+test('reports a refused Ashby form as not submitted', async () => {
+  const { r } = await viaForm('ashby', ashbyForm().replace('/thanks', '/check'), {}, () => 'Your form needs corrections: Missing entry for Phone');
+  assert.match(r.blocked[0].why, /NOT submitted. The site said: Your form needs corrections.*Phone/);
+});
+test('fills a Lever form after it has read the resume', async () => {
+  const { r, sent } = await viaForm('lever', leverForm);
+  assert.equal(r.applied.length, 1, JSON.stringify([r.blocked, r.snags, r.errors]));
+  assert.deepEqual(['name', 'sel', 'c1'].map((k) => sent[0].get(k)), ['Test Person', 'ny', 'y']);
+});
+test('takes Ashby and Lever links, whatever the capitals', async () => {
+  const id = '704491d3-728f-4592-84f3-3ab9d9d9d9da';
+  const job = { id, kind: 'ashby', board: 'coinflow', company: 'Coinflow', title: 'Office Helper', location: 'New York', text: '', url: 'u', ranges: [] };
+  const r = await run({ cfg: { ...cfg, ashbyBoards: { coinflow: 'Coinflow' } }, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent'), asks: { u: ['Legal Name', "What is your legal first name?"] },
+    links: [`https://jobs.ashbyhq.com/Coinflow/${id}`], sources: { ashby: async (b, n) => (b === 'coinflow' && n === 'Coinflow' ? [job] : []), salaryOf: async () => [] } });
+  assert.deepEqual([r.planned.length, r.errors], [1, []]);
+});
+test('reads Ashby and Lever feeds', async () => {
+  const real = global.fetch;
+  global.fetch = async (u) => new Response(JSON.stringify(u.includes('ashby')
+    ? { jobs: [{ id: 'x', title: 'Risk Lead ', location: 'NYC', secondaryLocations: [{ location: 'London' }], workplaceType: 'Remote', address: { postalAddress: { addressCountry: 'United States' } }, jobUrl: 'j', applyUrl: 'a', descriptionPlain: 'd',
+      compensation: { compensationTiers: [{ title: 'NYC', components: [{ compensationType: 'Salary', interval: '1 YEAR', currencyCode: 'USD', minValue: 130000, maxValue: 170000 }, { compensationType: 'EquityCashValue', interval: '1 YEAR', minValue: null }] }] } }, { id: 'y', title: 'Hidden', isListed: false }] }
+    : [{ id: 'z', text: 'Ops Lead', categories: { allLocations: ['New York'] }, workplaceType: 'hybrid', salaryRange: { interval: 'per-hour-wage', currency: 'USD', min: 70, max: 80 }, hostedUrl: 'h', applyUrl: 'a' }]));
+  try {
+    const s = require('../lib/sources');
+    const [a, ...rest] = await s.ashby('acme', 'Acme');
+    assert.equal(rest.length, 0);
+    assert.deepEqual([a.company, a.title, a.location], ['Acme', 'Risk Lead', 'NYC; London, United States (Remote)']);
+    assert.deepEqual(await s.salaryOf(a), [{ min: 130000, max: 170000, currency: 'USD', unit: 'year', label: 'NYC' }]);
+    assert.equal((await s.lever('acme', 'Acme'))[0].ranges[0].unit, 'hour');
+  } finally { global.fetch = real; }
+});
+test('leads come with their source, minus jobs the bot can apply to itself', async () => {
+  const { parseWwr } = require('../lib/sources');
+  const [w] = parseWwr('<item><title>Acme: Risk &amp; Fraud Lead: US</title><region>Anywhere in the World</region><description>&lt;p&gt;$150,000 - $160,000&lt;/p&gt;</description><link>https://w/1?a=1&amp;b=2</link></item>');
+  assert.deepEqual([w.company, w.title, w.url, w.ranges[0].min], ['Acme', 'Risk & Fraud Lead: US', 'https://w/1?a=1&b=2', 150000]);
+  const own = { id: 1, board: 'acme', company: 'Acme', title: 'Credit Manager', location: 'New York', text: '', url: '' };
+  const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true }, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent'),
+    sources: { greenhouse: async () => [own], salaryOf: async () => [], leadBoards: { Demo: async () => [w, { ...own, ranges: [] }], Down: async () => { throw new Error('HTTP 500'); } } } });
+  assert.deepEqual(r.leads.map((l) => l.job.title), ['Risk & Fraud Lead: US']);
+  assert.match(message(r).text, /Source: Demo/);
+  assert.ok(r.errors.includes('Down: HTTP 500'));
+});
+test('an earlier application with no known role holds the whole company', () => {
+  const l = new Ledger('/nonexistent', () => Date.parse('2026-12-28T12:00:00Z'), [{ company: 'Acme', appliedAt: '2026-12-10T00:00:00Z' }]);
+  assert.ok(l.recentlyApplied({ company: 'Acme', title: 'Anything' }, 30));
+  assert.ok(!l.recentlyApplied({ company: 'Acme Two', title: 'Anything' }, 30));
+});

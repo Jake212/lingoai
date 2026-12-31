@@ -7,7 +7,8 @@ It stops at 7 applications a day and won't apply to the same company and title a
 
 | Source | What the bot does |
 |---|---|
-| Company boards on Greenhouse (list in `config.json`) | Finds jobs and applies |
+| Companies' own job pages on Greenhouse, Ashby and Lever (lists in `config.json`) | Finds jobs and applies |
+| Remotive, We Work Remotely, 4 Day Week | Reads their official feeds for leads from the last 3 days; you apply |
 | Built In NYC | Finds leads on listing pages 1-3; you apply |
 | LinkedIn, Glassdoor/Indeed | Nothing. LinkedIn bans automation, and Indeed bans bots that apply |
 | AfroTech | Nothing. The careers page had no readable job list |
@@ -36,7 +37,10 @@ This repository is public. Everything personal goes in `private/`, which git ign
     npm run apply              # really applies
     npm run apply -- --show    # really applies, with the browser visible
 
-To use specific Greenhouse jobs instead of searching, add their links. These skip the salary and role
+To add a company, find its job page. The name after `greenhouse.io/`, `jobs.ashbyhq.com/` or `jobs.lever.co/`
+goes in the matching list in `config.json`. Ashby and Lever entries also need the company's name.
+
+To use specific Greenhouse, Ashby or Lever jobs instead of searching, add their links. These skip the salary and role
 filters, but the daily limit and 30-day rule still apply:
 
     npm run apply -- --show https://job-boards.greenhouse.io/company/jobs/123
@@ -75,6 +79,12 @@ so keep them specific, especially for legal agreements and certifications.
   finish. Without it, the daily email lists the job first, with its link, the issue and the cover letter,
   so you can apply by hand. Blocked jobs don't count toward the 7, and a run stops after 7 of them.
 - If a submission can't be confirmed, it counts toward both limits, so it is never sent twice.
+- Many Ashby employers limit applications. `ashbyLimits` keeps to the strictest limits seen: 2 per company in
+  180 days, 15 days apart, and never the same role within a year. Links you give skip this check.
+- Ashby and Lever only show their questions on the form, so the bot opens up to `maxFormsReadPerRun` new forms a
+  run, reads them without uploading anything, and remembers them in `private/questions.json`.
+- Ashby's optional text-message box is always declined.
+- An entry in `private/applied-earlier.json` without a title makes the bot wait on that whole company.
 - Pay ranges must start at $120,000 or more and reach $130,000 (or start at $70 an hour). A job that would
   mean moving must reach above $180,000. If no pay is listed, the
   bot still applies, after jobs with known pay (`applyIfSalaryUnlisted`). Update the exchange rates under `usdPer` now and then.

@@ -14,26 +14,42 @@ const describe = (el, mark = true) => {
   const set = el.closest('fieldset,[role=group],[role=radiogroup]');
   const group = set ? set.querySelector('legend')?.innerText || byIds(set.getAttribute('aria-labelledby')) : '';
   const grouped = ['radio', 'checkbox'].includes(el.type);
-  const label = (grouped ? group || own : own).trim();
+  // Ashby and Lever put the question next to the field instead of in its label.
+  const entry = el.closest('[data-field-path], .application-question');
+  const heading = entry?.querySelector('.ashby-application-form-question-title, .application-label');
+  const title = heading?.innerText || '';
+  const yesno = el.type === 'checkbox' && !!entry?.querySelector('.ashby-application-form-input-yesno');
+  const consent = grouped && !!entry && /consent$/i.test(el.name);
+  const label = (consent ? 'Text message consent' : grouped ? title || group || own : el.tagName === 'SELECT' ? title || own : own || title).trim();
   return {
+    yesno, path: yesno || (entry && el.type === 'checkbox') ? entry.dataset.fieldPath : undefined,
     type: el.type, tag: el.tagName, name: el.name, id: el.id, own: own.trim(), label,
     combo: el.getAttribute('role') === 'combobox',
-    required: el.required || el.getAttribute('aria-required') === 'true' || set?.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label),
+    required: el.required || el.getAttribute('aria-required') === 'true' || set?.getAttribute('aria-required') === 'true' || /[*✱]\s*$/.test(label) || (!consent && /_required_/.test(heading?.className || '')),
     value: el.value,
     shown: !!(el.offsetWidth || el.offsetHeight) && !el.closest('[aria-hidden=true]'),
   };
 };
+
+const clean = (label) => label.replace(/[*✱]/g, '').replace(/\s+/g, ' ').trim();
+const COMBO_ON_PAGE = '[role=option]:visible';
 
 const KINDS = { resume: /resume|\bcv\b/i, cover: /cover/i };
 
 // Employers see a plain file name, not our internal one.
 const asUpload = (file, p, kind) => ({ name: `${p.firstName}_${p.lastName}_${kind}.pdf`.replace(/\s+/g, '_'), mimeType: 'application/pdf', buffer: fs.readFileSync(file) });
 
-async function attach(page, kind, upload) {
+// Ashby saves the file, then links it to the application. Only the second step means it worked.
+const ashbySaved = (page) => page.waitForResponse((r) => /graphql/.test(r.url()) && (r.request().postData() || '').includes('"fileHandle"'), { timeout: 30000 })
+  .then(async (r) => r.ok() && !(await r.json()).errors).catch(() => false);
+
+async function attach(page, kind, upload, ashby = false) {
   for (const el of await page.locator('input[type=file]').all()) {
     const f = await el.evaluate(describe, false);
     if (!KINDS[kind].test(`${f.id} ${f.name} ${f.label}`)) continue;
+    const saved = ashby && ashbySaved(page);
     await el.setInputFiles(upload);
+    if (saved && !await saved) throw new Snag(`the ${kind === 'cover' ? 'cover letter' : 'resume'} upload did not finish`);
     return true;
   }
   return false;
@@ -44,15 +60,43 @@ const uploadDone = (page, name, kind) => page.waitForFunction(([n, k]) => docume
   || [...document.querySelectorAll('.file-upload')].some((g) => new RegExp(k, 'i').test(g.innerText) && !g.querySelector('[role=progressbar], input[type=file]')),
 [name, KINDS[kind].source], { timeout: 20000 }).catch(() => { throw new Snag(`the ${kind === 'cover' ? 'cover letter' : 'resume'} upload did not finish`); });
 
+// Opens a form and lists its required questions, without typing or uploading anything.
+async function survey(browser, job) {
+  const page = await browser.newPage();
+  try {
+    await openForm(page, job.applyUrl);
+    const asked = new Set();
+    for (const el of await page.locator(CONTROLS).all()) {
+      const f = await el.evaluate(describe, false);
+      const label = clean(f.label);
+      if (f.required && (f.shown || f.yesno || f.type === 'file') && !(f.type === 'file' && KINDS.resume.test(`${f.id} ${f.name} ${label}`))) asked.add(label || 'an unlabelled required question');
+    }
+    return [...asked];
+  } finally { await page.close().catch(() => {}); }
+}
+
+async function openForm(page, url, reload = false) {
+  const go = { waitUntil: 'domcontentloaded', timeout: 45000 };
+  const res = reload ? await page.reload(go) : await page.goto(url, go);
+  if (res && !res.ok()) throw new Snag(`application page returned HTTP ${res.status()}`);
+  await page.locator('input[type=file]').first().waitFor({ state: 'attached', timeout: 20000 })
+    .catch(() => { throw new Snag('no application form on the page'); });
+  // Text typed before the page finishes loading gets wiped.
+  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+}
+
 async function fillForm(page, { profile, job, resumePath, letterPath }) {
   // Upload first: the upload redraws part of the form.
   const uploads = [];
   const resume = asUpload(resumePath, profile, 'Resume');
-  if (!await attach(page, 'resume', resume)) throw new Snag('could not find the resume upload');
+  // Lever reads the resume and may fill in fields from it, so let that finish before typing.
+  const parsed = job.kind === 'lever' ? page.waitForResponse((r) => /parseResume/i.test(r.url()), { timeout: 20000 }).catch(() => {}) : null;
+  if (!await attach(page, 'resume', resume, job.kind === 'ashby')) throw new Snag('could not find the resume upload');
   uploads.push([resume.name, 'resume']);
+  if (parsed) { await parsed; await page.waitForTimeout(1000); }
   if (letterPath) {
     const cover = asUpload(letterPath, profile, 'Cover_Letter');
-    if (await attach(page, 'cover', cover)) uploads.push([cover.name, 'cover']);
+    if (await attach(page, 'cover', cover, job.kind === 'ashby')) uploads.push([cover.name, 'cover']);
   }
 
   const missing = [];
@@ -63,20 +107,24 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
     if (!handle) break;
     const el = handle;
     const f = await el.evaluate(describe);
-    const label = f.label.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+    const label = clean(f.label);
     if (f.type === 'file') {
       if (f.required && !uploads.some(([, k]) => KINDS[k].test(`${f.id} ${f.name} ${label}`))) missing.push(label || 'an extra file upload');
       continue;
     }
-    if (!f.shown) continue;
+    if (!f.shown && !f.yesno) continue;
     const a = answer(label, profile, job);
     let done = false;
 
-    if (['radio', 'checkbox'].includes(f.type)) {
-      const key = f.name || label;
+    if (f.yesno) {
+      const buttons = page.locator(`[data-field-path=${JSON.stringify(f.path)}] .ashby-application-form-input-yesno button`);
+      const i = choose(await buttons.allInnerTexts(), a);
+      if (i >= 0) { await buttons.nth(i).click(); done = true; }
+    } else if (['radio', 'checkbox'].includes(f.type)) {
+      const key = f.path || f.name || label;
       if (groupsDone.has(key)) continue;
       groupsDone.add(key);
-      const peers = f.name ? await page.locator(`input[name=${JSON.stringify(f.name)}]`).all() : [el];
+      const peers = f.path ? await page.locator(`[data-field-path=${JSON.stringify(f.path)}] input[type=checkbox]`).all() : f.name ? await page.locator(`input[name=${JSON.stringify(f.name)}]`).all() : [el];
       const i = choose(await Promise.all(peers.map(async (x) => (await x.evaluate(describe)).own)), a);
       if (i >= 0) { await peers[i].check({ force: true }); done = true; }
     } else if (f.tag === 'SELECT') {
@@ -85,12 +133,17 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
     } else if (f.combo) {
       if (a) {
         await el.click();
-        if (/location|city/i.test(label)) await el.type(a.text || '', { delay: 30 });
-        const options = page.locator('[role=option]:visible');
+        if (job.kind === 'ashby' || /location|city/i.test(label)) await el.type(a.text || '', { delay: 30 });
+        const options = page.locator(COMBO_ON_PAGE);
         await options.first().waitFor({ timeout: 5000 }).catch(() => {});
         const i = choose(await options.allInnerTexts(), a);
         if (i >= 0) { await options.nth(i).click(); done = true; } else await el.press('Escape');
       }
+    } else if (f.id === 'location-input' && a?.text) { // Lever
+      await el.type(a.text, { delay: 30 });
+      const place = page.locator('.dropdown-location:visible').first();
+      await place.waitFor({ timeout: 5000 }).catch(() => {});
+      if (await place.count()) { await place.click(); done = true; }
     } else if (a?.text) {
       await el.fill(f.type === 'number' ? a.number || a.text : a.text);
       done = true;
@@ -102,7 +155,7 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
   for (const el of await page.locator(CONTROLS).all()) {
     const f = await el.evaluate(describe);
     if (f.required && f.shown && !f.combo && !f.value && !['radio', 'checkbox', 'file'].includes(f.type)) {
-      const label = f.label.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+      const label = clean(f.label);
       (answer(label, profile, job)?.text ? wiped : missing).push(label || 'an unlabelled required question');
     }
   }
@@ -111,7 +164,7 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
   return uploads;
 }
 
-const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="challenge" i]:visible, iframe[src*="recaptcha"][title*="challenge" i]:visible').count();
+const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="challenge" i]:not([title*="checkbox" i]):visible, iframe[src*="recaptcha"][title*="challenge" i]:visible').count();
 
 // beforeSubmit runs just before the click, so the ledger knows even if we crash after it.
 async function applyTo(browser, opts, beforeSubmit) {
@@ -119,17 +172,13 @@ async function applyTo(browser, opts, beforeSubmit) {
   try {
     let uploads;
     for (let tries = 1; !uploads; tries++) {
-      const go = { waitUntil: 'domcontentloaded', timeout: 45000 };
-      const res = tries === 1 ? await page.goto(opts.job.applyUrl, go) : await page.reload(go);
-      if (res && !res.ok()) throw new Snag(`application page returned HTTP ${res.status()}`);
-      await page.locator('input[type=file]').first().waitFor({ state: 'attached', timeout: 20000 })
-        .catch(() => { throw new Snag('no application form on the page'); });
-      // Text typed before the page finishes loading gets wiped.
-      await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+      await openForm(page, opts.job.applyUrl, tries > 1);
       if (tries > 1) await page.waitForTimeout(2000);
+      await page.getByRole('button', { name: /^necessary only$/i }).click({ timeout: 500 }).catch(() => {}); // cookie banner
       try { uploads = await fillForm(page, opts); } catch (e) { if (!(e instanceof Wiped) || tries === 3) throw e; }
     }
-    for (const [name, kind] of uploads) await uploadDone(page, name, kind);
+    if (opts.job.kind === 'ashby') await page.waitForTimeout(1500); // it saves each answer as you go
+    else for (const [name, kind] of uploads) await uploadDone(page, name, kind);
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     const submit = page.getByRole('button', { name: /submit( application)?/i });
     if (await submit.count() !== 1) throw new Snag('could not identify the submit button');
@@ -138,9 +187,17 @@ async function applyTo(browser, opts, beforeSubmit) {
     let deadline = Date.now() + 20000;
     let human = null;
     while (Date.now() < deadline) {
-      if (/confirmation/i.test(page.url())) return { status: 'applied' };
+      if (/confirmation|\/thanks\b/i.test(page.url())) return { status: 'applied' };
       const body = await page.locator('body').innerText().catch(() => '');
-      if (/thank you for (applying|your application)|application (has been |was )?(received|submitted)/i.test(body)) return { status: 'applied' };
+      if (/thank you for (applying|your application)|application (has been |was )?(successfully )?(received|submitted)/i.test(body)) return { status: 'applied' };
+      // The site said no, so nothing was sent. Not retried automatically.
+      const refused = body.match(/(your form needs corrections|we couldn.t submit your application|there was a problem verifying this submission)[\s\S]{0,200}/i);
+      if (refused && !opts.humanWaitMs) return { status: 'needs-human', why: `NOT submitted. The site said: ${refused[0].replace(/\s+/g, ' ').trim()}` };
+      if (refused && !human) {
+        human = 'a correction';
+        console.log(`\n>>> ${opts.job.title}, ${opts.job.company}: the site did not accept the form. Fix it in the browser window and submit. Waiting up to 10 minutes.`);
+        deadline = Date.now() + opts.humanWaitMs;
+      }
       if (!human) {
         if (await captchaShown(page)) human = 'a CAPTCHA';
         else if (/(security|verification) code/i.test(body)) human = 'a code it emailed you';
@@ -160,4 +217,4 @@ async function applyTo(browser, opts, beforeSubmit) {
     await page.close().catch(() => {});
   }
 }
-module.exports = { applyTo, Snag };
+module.exports = { applyTo, survey, Snag };

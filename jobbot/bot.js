@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const { classify, region, salaryCheck } = require('./lib/match');
+const { classify, region, salaryCheck, needsMove } = require('./lib/match');
 const { Ledger, keyOf } = require('./lib/ledger');
 const { answer, officeDays } = require('./lib/answers');
-const { applyTo, Snag } = require('./lib/apply');
+const { applyTo, survey, Snag } = require('./lib/apply');
 const { pool } = require('./lib/sources');
 const { writeLetter } = require('./lib/letter');
 const { message, email } = require('./lib/report');
@@ -17,40 +17,57 @@ function pickResume(profile, wanted) {
 
 function parseLink(l) {
   const m = l.match(/greenhouse\.io\/([\w-]+)\/jobs\/(\d+)/);
-  if (!m) throw new Error(`Not a Greenhouse job link: ${l}`);
-  return { board: m[1], id: Number(m[2]) };
+  if (m) return { kind: 'greenhouse', board: m[1], id: Number(m[2]) };
+  const other = l.match(/jobs\.(ashbyhq\.com|lever\.co)\/([^/?#]+)\/([0-9a-f-]{36})/i);
+  if (!other) throw new Error(`Not a Greenhouse, Ashby or Lever job link: ${l}`);
+  return { kind: /ashby/i.test(other[1]) ? 'ashby' : 'lever', board: decodeURIComponent(other[2]).toLowerCase(), id: other[3] };
 }
 
-async function logApplied(links, ledger, sources) {
-  for (const c of links.map(parseLink)) {
-    const job = (await sources.greenhouse(c.board)).find((j) => j.id === c.id);
+// Every company page to read. Ashby and Lever don't say the company's name, so config does.
+function companyPages(cfg) {
+  const named = (kind, list) => Object.entries(list || {}).map(([board, name]) => ({ kind, board, name }));
+  return [...cfg.greenhouseBoards.map((board) => ({ kind: 'greenhouse', board })), ...named('ashby', cfg.ashbyBoards), ...named('lever', cfg.leverBoards)];
+}
+const withName = (cfg, c) => ({ ...c, name: (c.kind === 'ashby' ? cfg.ashbyBoards : cfg.leverBoards)?.[c.board] });
+
+async function logApplied(links, ledger, sources, cfg = {}) {
+  for (const c of links.map((l) => withName(cfg, parseLink(l)))) {
+    const job = (await sources[c.kind](c.board, c.name)).find((j) => j.id === c.id);
     if (!job) { console.log(`Not logged: ${c.board} job ${c.id} is no longer listed`); continue; }
     ledger.logManual(job);
     console.log(`Logged as applied: ${job.title}, ${job.company}`);
   }
 }
 
-async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [], humanWaitMs = 0 }) {
+async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [], humanWaitMs = 0, asks = {} }) {
   const out = { submit, limit: cfg.dailyLimit, applied: [], blocked: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
   // Links you give are your choice, so they skip the role, salary and per-company filters.
   const chosen = links.map(parseLink);
-  const names = chosen.length ? [...new Set(chosen.map((c) => c.board))] : cfg.greenhouseBoards;
-  const boards = await pool(names, (b) => sources.greenhouse(b));
+  const same = (a, b) => a.board === b.board && (a.kind || 'greenhouse') === (b.kind || 'greenhouse');
+  const pages = chosen.length ? chosen.filter((c, i) => chosen.findIndex((d) => same(c, d)) === i).map((c) => withName(cfg, c)) : companyPages(cfg);
+  const boards = await pool(pages, (c) => sources[c.kind](c.board, c.name), 6);
   let jobs = boards.flatMap((r, i) => {
     if (r.status === 'fulfilled') return r.value;
-    out.errors.push(`${names[i]}: ${r.reason.cause?.message || r.reason.message}`);
+    out.errors.push(`${pages[i].name || pages[i].board}: ${r.reason.cause?.message || r.reason.message}`);
     return [];
   });
   if (chosen.length) {
-    for (const c of chosen) if (!jobs.some((j) => j.board === c.board && j.id === c.id)) out.errors.push(`${c.board} job ${c.id} is no longer listed`);
-    jobs = jobs.filter((j) => chosen.some((c) => c.board === j.board && c.id === j.id));
+    for (const c of chosen) if (!jobs.some((j) => same(j, c) && j.id === c.id)) out.errors.push(`${c.board} job ${c.id} is no longer listed`);
+    jobs = jobs.filter((j) => chosen.some((c) => same(j, c) && c.id === j.id));
   }
-  if (sources.builtin && !chosen.length) {
-    try {
-      const found = await sources.builtin((title) => classify({ title }));
-      out.leads = found.filter((j) => classify(j) && region(j.location) && !cfg.excludeCompanies.includes(j.company.toLowerCase()) && salaryCheck(j.ranges, cfg, j.location).ok)
-        .map((job) => ({ job, resume: pickResume(profile, classify(job).resume).name }));
-    } catch (e) { out.errors.push(`Built In NYC: ${e.message}`); }
+  if (sources.leadBoards && !chosen.length) {
+    const direct = new Set(jobs.map(keyOf)); // the bot already applies to these at the source
+    await Promise.all(Object.entries(sources.leadBoards).map(async ([source, find]) => {
+      try {
+        const found = await find((title) => classify({ title }));
+        const good = found.filter((j) => classify(j) && region(j.location) && !cfg.excludeCompanies.includes(j.company.toLowerCase()) && !direct.has(keyOf(j))
+          && !ledger.recentlyApplied(j, cfg.reapplyAfterDays) && salaryCheck(j.ranges, cfg, j.location).ok
+          && (j.ranges.length || !needsMove(j.location))); // not worth a look if it means moving for unknown pay
+        for (const j of good) direct.add(keyOf(j));
+        out.leads.push(...good.sort((a, b) => classify(b).score - classify(a).score).slice(0, cfg.maxLeadsPerSource || 10)
+          .map((job) => ({ job, source, resume: pickResume(profile, classify(job).resume).name, why: job.ranges.length ? '' : 'salary not listed' })));
+      } catch (e) { out.errors.push(`${source}: ${e.message}`); }
+    }));
   }
   const seen = new Set();
   const fits = [];
@@ -62,6 +79,9 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       if (chosen.length) out.errors.push(`${job.title}, ${job.company}: already applied within ${cfg.reapplyAfterDays} days`);
       continue;
     }
+    // Many Ashby employers limit how often you may apply; these are the strictest limits seen.
+    const lim = !chosen.length && job.kind === 'ashby' && cfg.ashbyLimits;
+    if (lim && (ledger.recentlyApplied(job, lim.sameRoleDays) || ledger.countCompany(job, lim.spacingDays) || ledger.countCompany(job, lim.days) >= lim.perCompany)) continue;
     seen.add(keyOf(job));
     fits.push({ job, ...c });
   }
@@ -74,11 +94,12 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   const perCompany = {};
   const waiting = []; // never opened, so they don't use up any limit
   let browser;
+  let opened = 0;
   try {
     for (const f of fits) {
       const used = submit ? ledger.countToday() : out.planned.length;
       if (used >= cfg.dailyLimit || out.blocked.length >= cfg.maxBlockedPerRun) break;
-      if (!chosen.length && (perCompany[f.job.company] || 0) >= cfg.maxPerCompanyPerRun) continue;
+      if (!chosen.length && (perCompany[f.job.company] || 0) >= (f.job.kind === 'ashby' && cfg.ashbyLimits ? 1 : cfg.maxPerCompanyPerRun)) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
       if (pay.unlisted && !f.last && !chosen.length) { fits.push({ ...f, last: true }); continue; } // jobs with known pay go first
@@ -89,8 +110,18 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       const entry = { job: f.job, resume: cv.name, why: [pay.unlisted && 'salary not listed', cv.why].filter(Boolean).join('; ') };
       let open = [];
       let days = 0;
+      const viaForm = ['ashby', 'lever'].includes(f.job.kind);
+      if (viaForm && !asks[f.job.url]) {
+        // These sites only show their questions on the form itself. Remember them, so each form is opened once.
+        if (opened >= (cfg.maxFormsReadPerRun || 30)) continue;
+        opened++;
+        try {
+          browser ??= await launch();
+          asks[f.job.url] = await survey(browser, f.job);
+        } catch (e) { out.errors.push(`${f.job.title}, ${f.job.company}: ${e.message.split('\n')[0]}`); continue; }
+      }
       try {
-        const asked = await sources.requiredQuestions?.(f.job) || [];
+        const asked = (viaForm ? asks[f.job.url] : await sources.requiredQuestions?.(f.job)) || [];
         open = asked.filter((q) => !answer(q, profile, f.job));
         days = Math.max(0, ...asked.map(officeDays));
       } catch { /* the form itself is checked again before submitting */ }
@@ -116,9 +147,13 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
     }
   } finally { await browser?.close(); }
   // Closest to ready first.
-  const shown = waiting.sort((a, b) => a.open - b.open).slice(0, cfg.maxSnagsPerRun);
+  const listed = {};
+  const shown = waiting.sort((a, b) => a.open - b.open)
+    .filter((w) => (listed[w.job.company] = (listed[w.job.company] || 0) + 1) <= (cfg.maxSnagsPerCompany || Infinity)).slice(0, cfg.maxSnagsPerRun);
   for (const w of shown) await addLetter(w, w.family);
   out.snags.push(...shown);
+  const live = new Set(jobs.map((j) => j.url));
+  if (!chosen.length && !out.errors.length) for (const u of Object.keys(asks)) if (!live.has(u)) delete asks[u];
   return out;
 }
 
@@ -130,7 +165,7 @@ async function main() {
   fs.closeSync(fs.openSync(lock, 'wx')); // two runs at once could exceed the limit
   try {
     if (process.argv.includes('--applied')) {
-      await logApplied(process.argv.filter((a) => a.startsWith('https://')), new Ledger(path.join(dir, 'ledger.json')), require('./lib/sources'));
+      await logApplied(process.argv.filter((a) => a.startsWith('https://')), new Ledger(path.join(dir, 'ledger.json')), require('./lib/sources'), read(path.join(__dirname, 'config.json')));
       return;
     }
     const { chromium } = require('playwright');
@@ -143,11 +178,14 @@ async function main() {
     const earlierFile = path.join(dir, 'applied-earlier.json');
     const earlier = fs.existsSync(earlierFile) ? read(earlierFile) : [];
     const submit = process.argv.includes('--submit');
+    const asksFile = path.join(dir, 'questions.json');
+    const asks = fs.existsSync(asksFile) ? read(asksFile) : {};
     const out = await run({
       cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
-      ledger: new Ledger(path.join(dir, 'ledger.json'), Date.now, earlier), sources: require('./lib/sources'), submit, dir, makeLetter, humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
+      ledger: new Ledger(path.join(dir, 'ledger.json'), Date.now, earlier), sources: require('./lib/sources'), submit, dir, makeLetter, asks, humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
       launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
+    fs.writeFileSync(asksFile, JSON.stringify(asks, null, 2));
     await printer?.close();
     const msg = message(out);
     const { text } = msg;

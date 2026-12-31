@@ -2,11 +2,12 @@
 const fs = require('fs');
 const DAY = 86400000;
 const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const keyOf = (job) => `${norm(job.company)}|${norm(job.title)}`;
+const keyOf = (job) => `${norm(job.company)}|${norm(job.title || '')}`;
 const localDay = (t) => new Date(t).toLocaleDateString('en-CA');
 
 class Ledger {
   // earlier: applications you made before using the bot, as { company, title, appliedAt }.
+  // Leave out the title if you don't know the role: the whole company then waits.
   constructor(file, now = Date.now, earlier = []) {
     this.file = file;
     this.now = now;
@@ -16,7 +17,13 @@ class Ledger {
   // "submitting" and "unconfirmed" count too: a crash must never cause a double application.
   // A job that stopped at a human check was not sent, so you may retry it by link.
   recentlyApplied(job, days, byLink = false) {
-    return [...this.rows, ...this.earlier].some((r) => !(byLink && r.status === 'needs-human') && r.key === keyOf(job) && this.now() - r.at < days * DAY);
+    const whole = keyOf({ company: job.company });
+    return [...this.rows, ...this.earlier].some((r) => !(byLink && r.status === 'needs-human') && (r.key === keyOf(job) || r.key === whole) && this.now() - r.at < days * DAY);
+  }
+  // Applications to one company in the last so many days.
+  countCompany(job, days) {
+    const company = keyOf({ company: job.company });
+    return [...this.rows, ...this.earlier].filter((r) => r.status !== 'needs-human' && r.key.startsWith(company) && this.now() - r.at < days * DAY).length;
   }
   countToday() {
     return this.rows.filter((r) => !['manual', 'needs-human'].includes(r.status) && localDay(r.at) === localDay(this.now())).length;

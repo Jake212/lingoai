@@ -26,6 +26,8 @@ function answer(label, p, job) {
     if (c.region && c.region !== job.region) continue;
     if (new RegExp(c.question, 'i').test(q)) return { text: c.answer, pick: [new RegExp(`^${c.answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i')] };
   }
+  if (/^if (you answered )?.?yes\b/i.test(q)) return null; // a follow-up we have nothing to add to
+  if (q === 'Text message consent') return { pick: NO }; // Ashby's optional text-message box: always declined
   const text = (v) => (v ? { text: v, pick: [new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')] } : null);
 
   if (/sponsor|visa|authori[sz]ed|authori[sz]ation|legally (able|eligible|permitted)|eligible to work|right to work/i.test(q)) {
@@ -89,12 +91,13 @@ function answer(label, p, job) {
   if (/(live in|located in|based in).*relocat/i.test(q) && job.region === 'NY' && (NY.test(q) || !OTHER_CITY.test(q))) return yes;
   if (/(open|willing) to relocat/i.test(q)) return job.payTop > p.relocateAbove ? yes : null;
   if (/(which|what).*\bstate\b.*(reside|live|located|based)/i.test(q)) return text(p.state);
-  if (/where do you intend to work/i.test(q)) return job.region === 'NY' || job.remote ? text(p.location) : null;
+  if (/which location are you applying/i.test(q)) return { pick: job.region === 'NY' ? [NY] : job.remote ? [/remote/i] : [] };
+  if (/where do you (intend|plan) (to work|on working)/i.test(q)) return job.region === 'NY' || job.remote ? text(p.location) : null;
   if (/at least 18/i.test(q)) return yes;
   if (/how did you (first )?(hear|learn)/i.test(q)) return { text: 'Company careers page', pick: [/career|company (web)?site|^website/i] };
 
-  if (/^(legal )?first name/i.test(q)) return text(p.firstName);
-  if (/^(legal )?last name|^surname/i.test(q)) return text(p.lastName);
+  if (/^(what is your )?(legal )?first name/i.test(q)) return text(p.firstName);
+  if (/^(what is your )?(legal )?last name|^surname/i.test(q)) return text(p.lastName);
   if (/^preferred (first )?name/i.test(q)) return text(p.firstName);
   if (/^(full |legal )*name\W*$/i.test(q)) return text(`${p.firstName} ${p.lastName}`);
   if (/full legal name/i.test(q)) return text(`${p.firstName} ${p.lastName}`);
@@ -103,7 +106,7 @@ function answer(label, p, job) {
   if (/linked ?in/i.test(q)) return text(p.linkedin);
   if (/^(location|city|current location)\b|where are you (currently )?(based|located)/i.test(q)) return text(p.location);
   if (/^country\W*$|country of residence|(which|what) country (do you (live|reside)|are you (based|located))/i.test(q)) return text(p.country);
-  if (/^(current|most recent) (company|employer)/i.test(q)) return text(p.currentCompany);
+  if (/^(current|most recent)(\/last)? (company|employer)|where have you most recently worked/i.test(q)) return text(p.currentCompany);
   if (/^(current|most recent) (job )?title/i.test(q)) return text(p.currentTitle);
   return null;
 }

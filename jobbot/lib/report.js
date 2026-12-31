@@ -1,7 +1,7 @@
 const path = require('path');
 
 const line = (r) => `- ${r.job.title}, ${r.job.company} (${r.job.location})${r.resume ? ` [${r.resume} resume]` : ''}`
-  + `${r.why ? `\n  Issue: ${r.why}` : ''}\n  Link: ${r.job.url}${r.letter ? `\n  Cover letter: ${path.basename(r.letter)}` : ''}`;
+  + `${r.source ? `\n  Source: ${r.source}` : ''}${r.why ? `\n  Issue: ${r.why}` : ''}\n  Link: ${r.job.url}${r.letter ? `\n  Cover letter: ${path.basename(r.letter)}` : ''}`;
 const section = (title, rows) => (rows.length ? `${title}\n${rows.map(line).join('\n')}\n\n` : '');
 
 function render(r) {
@@ -10,7 +10,7 @@ function render(r) {
     + section('APPLIED', r.applied) + section('WOULD APPLY', r.planned)
     + section('NEEDS AN ANSWER FROM YOU (or apply by hand)', r.snags)
     + section('SKIPPED (too many office days)', r.skipped)
-    + section('BUILT IN NYC LEADS (apply by hand)', r.leads)
+    + section('MORE LEADS FROM JOB BOARDS (apply by hand)', r.leads)
     + section('GOOD FIT, PAY COULD NOT BE CHECKED (not applied)', r.unlisted.slice(0, 15))
     + (r.errors.length ? `SOURCE PROBLEMS\n${r.errors.map((e) => `- ${e}`).join('\n')}\n` : '');
 }
