@@ -9,6 +9,7 @@
   "maxLeadsPerSource": 10,
   "maxBlockedPerRun": 7,
   "ashbyLimits": { "perCompany": 2, "days": 180, "spacingDays": 15, "sameRoleDays": 365 },
+  "companyLimits": { "robinhood": { "max": 3, "days": 90 } },
   "minAnnual": 120000,
   "minAnnualTop": 130000,
   "relocateAbove": 180000,

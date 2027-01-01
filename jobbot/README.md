@@ -77,10 +77,12 @@ so keep them specific, especially for legal agreements and certifications.
 - Gender and similar questions get "decline to answer". Veteran questions do too, unless `protectedVeteran`
   is false in your profile; then it picks "I am not a protected veteran" where that choice exists.
 - Address, zip, start date, education and time zone come from your profile. Without them, those questions are left to you.
-- CAPTCHAs and emailed codes are left to you. With `--show` the window waits 10 minutes for you to
-  finish. Without it, the daily email lists the job first, with its link, the issue and the cover letter,
+- CAPTCHAs and emailed codes are left to you. With `--show` the window waits 10 minutes for a code.
+  It doesn't wait for a CAPTCHA unless you gave it the job's link; after one on Ashby or Lever, other jobs
+  there wait for another day. For anything left over, the daily email lists the job first, with its link, the issue and the cover letter,
   so you can apply by hand. Blocked jobs don't count toward the 7, and a run stops after 7 of them.
 - If a submission can't be confirmed, it counts toward both limits, so it is never sent twice.
+- `companyLimits` holds limits employers have told you about, such as Robinhood's 3 per 90 days.
 - One application per company per run (`maxPerCompanyPerRun`), then that company goes to the back of the line for 14 days
   (`companyRestDays`): it is used only if other companies can't fill the 7. Links you give skip this.
 - Many Ashby employers limit applications. `ashbyLimits` keeps to the strictest limits seen: 2 per company in

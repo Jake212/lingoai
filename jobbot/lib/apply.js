@@ -166,6 +166,7 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
 
 const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="challenge" i]:not([title*="checkbox" i]):visible, iframe[src*="recaptcha"][title*="challenge" i]:visible').count();
 
+// humanWaitMs: how long to wait for an emailed code. blockerWaitMs: the same for CAPTCHAs and refused forms.
 // beforeSubmit runs just before the click, so the ledger knows even if we crash after it.
 async function applyTo(browser, opts, beforeSubmit) {
   const page = await browser.newPage();
@@ -192,19 +193,21 @@ async function applyTo(browser, opts, beforeSubmit) {
       if (/thank you for (applying|your application)|application (has been |was )?(successfully )?(received|submitted)/i.test(body)) return { status: 'applied' };
       // The site said no, so nothing was sent. Not retried automatically.
       const refused = body.match(/(your form needs corrections|we couldn.t submit your application|there was a problem verifying this submission)[\s\S]{0,200}/i);
-      if (refused && !opts.humanWaitMs) return { status: 'needs-human', why: `NOT submitted. The site said: ${refused[0].replace(/\s+/g, ' ').trim()}` };
+      if (refused && !opts.blockerWaitMs) return { status: 'needs-human', captcha: /verifying/i.test(refused[0]), why: `NOT submitted. The site said: ${refused[0].replace(/\s+/g, ' ').trim()}` };
       if (refused && !human) {
         human = 'a correction';
         console.log(`\n>>> ${opts.job.title}, ${opts.job.company}: the site did not accept the form. Fix it in the browser window and submit. Waiting up to 10 minutes.`);
-        deadline = Date.now() + opts.humanWaitMs;
+        deadline = Date.now() + opts.blockerWaitMs;
       }
       if (!human) {
         if (await captchaShown(page)) human = 'a CAPTCHA';
         else if (/(security|verification) code/i.test(body)) human = 'a code it emailed you';
-        if (human && !opts.humanWaitMs) return { status: 'needs-human', why: `NOT submitted. The site wants ${human}, which only you can complete.` };
+        const captcha = human === 'a CAPTCHA';
+        const wait = captcha ? opts.blockerWaitMs : opts.humanWaitMs;
+        if (human && !wait) return { status: 'needs-human', captcha, why: `NOT submitted. The site wants ${human}, which only you can complete.` };
         if (human) {
           console.log(`\n>>> ${opts.job.title}, ${opts.job.company}: the site wants ${human}. Finish it in the browser window and submit. Waiting up to 10 minutes.`);
-          deadline = Date.now() + opts.humanWaitMs;
+          deadline = Date.now() + wait;
         }
       }
       await page.waitForTimeout(500).catch(() => {});

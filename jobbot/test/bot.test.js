@@ -465,3 +465,47 @@ test('an approved job skips the pay rules', async () => {
   assert.equal((await go()).planned.length, 0);
   assert.equal((await go(['https://x/1'])).planned.length, 1);
 });
+test('a CAPTCHA goes to the report at once and the rest of that form system waits', async () => {
+  const captcha = '<script>document.forms[0].onsubmit = (e) => { e.preventDefault(); const f = document.createElement("iframe"); f.title = "recaptcha challenge expires in two minutes"; f.src = "/recaptcha"; document.body.append(f); }</script>';
+  const srv = http.createServer((q, s) => {
+    s.setHeader('content-type', 'text/html');
+    if (q.url.startsWith('/graphql')) return s.end('{}');
+    if (q.url.startsWith('/confirmation')) return s.end('Thank you for applying');
+    s.end(q.url.startsWith('/a') ? ashbyForm() + captcha : form(''));
+  }).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+  fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+  const job = (id, kind, title) => ({ id, kind, board: 'x', company: `Co ${id}`, title, location: 'New York', text: '', url: `${base}/${id}`, applyUrl: `${base}/${id}`, ranges: [] });
+  const ledger = new Ledger(path.join(dir, 'l.json'));
+  try {
+    const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, ashbyBoards: { x: 'X' } }, profile, ledger, submit: true, dir, humanWaitMs: 600000,
+      sources: { greenhouse: async () => [job('g1', 'greenhouse', 'Credit Manager')], ashby: async () => [job('a1', 'ashby', 'Credit Risk Manager'), job('a2', 'ashby', 'Credit Risk Manager')], salaryOf: async () => [] },
+      launch: () => require('playwright').chromium.launch() });
+    assert.deepEqual(r.blocked.map((b) => b.job.id), ['a1'], JSON.stringify([r.errors, r.snags]));
+    assert.match(r.blocked[0].why, /NOT submitted.*CAPTCHA/);
+    assert.deepEqual(r.applied.map((b) => b.job.id), ['g1']);
+    assert.equal(ledger.countToday(), 1);
+  } finally { srv.close(); }
+});
+test('opens a new browser when the window was closed', async () => {
+  const srv = http.createServer((q, s) => { s.setHeader('content-type', 'text/html'); s.end(q.url.startsWith('/confirmation') ? 'Thank you for applying' : form('')); }).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+  fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+  const jobs = [1, 2, 3].map((id) => ({ id, board: 'x', company: `Co ${id}`, title: 'Credit Manager', location: 'New York', text: '', url: `${base}/${id}`, applyUrl: `${base}/${id}` }));
+  let last;
+  try {
+    const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true }, profile, ledger: new Ledger(path.join(dir, 'l.json')), submit: true, dir,
+      makeLetter: async (j) => { if (j.id === 2) await last.close(); return path.join(dir, 'cv.pdf'); },
+      sources: { greenhouse: async () => jobs, salaryOf: async () => [] }, launch: async () => { last = await require('playwright').chromium.launch(); return last; } });
+    assert.equal(r.applied.length, 3, JSON.stringify(r.blocked));
+  } finally { srv.close(); }
+});
+test('respects a company limit on applications', async () => {
+  const now = () => Date.parse('2027-01-01T12:00:00Z');
+  const earlier = ['A', 'B', 'C'].map((title) => ({ company: 'Robinhood', title, appliedAt: '2026-12-01T00:00:00Z' }));
+  const jobs = ['Robinhood', 'Other'].map((company, id) => ({ id, board: 'x', company, title: 'Credit Manager', location: 'New York', text: '', url: `u${id}` }));
+  const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, companyLimits: { robinhood: { max: 3, days: 90 } } }, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent', now, earlier), sources: { greenhouse: async () => jobs, salaryOf: async () => [] } });
+  assert.deepEqual(r.planned.map((x) => x.job.company), ['Other']);
+});

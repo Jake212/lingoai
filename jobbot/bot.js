@@ -82,6 +82,8 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
     // Many Ashby employers limit how often you may apply; these are the strictest limits seen.
     const lim = !chosen.length && job.kind === 'ashby' && cfg.ashbyLimits;
     if (lim && (ledger.recentlyApplied(job, lim.sameRoleDays) || ledger.countCompany(job, lim.spacingDays) || ledger.countCompany(job, lim.days) >= lim.perCompany)) continue;
+    const own = !chosen.length && cfg.companyLimits?.[job.company.toLowerCase()];
+    if (own && ledger.countCompany(job, own.days) >= own.max) continue;
     seen.add(keyOf(job));
     // Spread applications out: companies you applied to lately are tried only when the others run out.
     const recent = !chosen.length && cfg.companyRestDays ? ledger.countCompany(job, cfg.companyRestDays) : 0;
@@ -98,7 +100,12 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   };
   const perCompany = {};
   const waiting = []; // never opened, so they don't use up any limit
+  const paused = new Set(); // form systems that showed a CAPTCHA in this run
   let browser;
+  const openBrowser = async () => { // a closed window must not end the whole run
+    if (!browser || browser.isConnected?.() === false) browser = await launch();
+    return browser;
+  };
   let opened = 0;
   try {
     for (let i = 0; i < queue.length || rested.length; i++) {
@@ -107,6 +114,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       const used = submit ? ledger.countToday() : out.planned.length;
       if (used >= cfg.dailyLimit || out.blocked.length >= cfg.maxBlockedPerRun) break;
       if (!chosen.length && (perCompany[f.job.company] || 0) >= (f.job.kind === 'ashby' && cfg.ashbyLimits ? 1 : cfg.maxPerCompanyPerRun)) continue;
+      if (paused.has(f.job.kind)) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
       if ((profile.approvedJobs || []).includes(f.job.url)) pay = { ok: true, top: pay.top }; // you said yes to this one despite its pay
@@ -124,8 +132,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
         if (opened >= (cfg.maxFormsReadPerRun || 30)) continue;
         opened++;
         try {
-          browser ??= await launch();
-          asks[f.job.url] = await survey(browser, f.job);
+          asks[f.job.url] = await survey(await openBrowser(), f.job);
         } catch (e) { out.errors.push(`${f.job.title}, ${f.job.company}: ${e.message.split('\n')[0]}`); continue; }
       }
       try {
@@ -143,9 +150,9 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       if (!submit) { out.planned.push(entry); continue; }
       let row;
       try {
-        browser ??= await launch();
-        const r = await applyTo(browser, { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
+        const r = await applyTo(await openBrowser(), { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, blockerWaitMs: chosen.length ? humanWaitMs : 0, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
         ledger.finish(row, r.status);
+        if (r.captcha && viaForm && !chosen.length) { paused.add(f.job.kind); r.why += ' The bot left other jobs on the same form system for another day.'; }
         (r.status === 'applied' ? out.applied : out.blocked).push({ ...entry, why: r.why || entry.why });
       } catch (e) {
         if (row) ledger.finish(row, 'unconfirmed');
