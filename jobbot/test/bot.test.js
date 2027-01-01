@@ -447,3 +447,8 @@ test('an earlier application with no known role holds the whole company', () => 
   assert.ok(l.recentlyApplied({ company: 'Acme', title: 'Anything' }, 30));
   assert.ok(!l.recentlyApplied({ company: 'Acme Two', title: 'Anything' }, 30));
 });
+test('skips student and office manager jobs', () => {
+  const { classify } = require('../lib/match');
+  for (const title of ['Working Student - Corporate IT & Operations', 'Office Operations Manager - Paris', 'Operations Trainee']) assert.equal(classify({ title }), null, title);
+  assert.ok(classify({ title: 'Merchant Risk Operations Manager' }));
+});

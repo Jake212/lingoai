@@ -5,7 +5,7 @@ const FAMILIES = {
   retention: /\b(customer|client|merchant|support|retention|account manage\w*)\b/i,
   operations: /\b(operations|ops|credit|underwrit\w*|risk|program manager|lending|loan|process|quality|fraud|disputes?)\b/i,
 };
-const WRONG_ROLE = /\b(engineer\w*|developer|scientist|research\w*|designer|architect|counsel|attorney|recruit\w*|intern|internship|apprentice|vp|vice president|chief|sales|account executive|accountant|accounting|marketing|devops|mlops|product manager|technical program|security|sox|cyber\w*|legal|law|political|policy|privacy|tax|treasury|payroll|facilities|workplace|people|talent|hr|data cent\w*|hardware|supply chain|infrastructure|director|head of|gtm|revenue|partner\w*|public sector|government)\b/i;
+const WRONG_ROLE = /\b(engineer\w*|developer|scientist|research\w*|designer|architect|counsel|attorney|recruit\w*|intern|internship|student|trainee|office (?:operations |operations and facilities )?manager|apprentice|vp|vice president|chief|sales|account executive|accountant|accounting|marketing|devops|mlops|product manager|technical program|security|sox|cyber\w*|legal|law|political|policy|privacy|tax|treasury|payroll|facilities|workplace|people|talent|hr|data cent\w*|hardware|supply chain|infrastructure|director|head of|gtm|revenue|partner\w*|public sector|government)\b/i;
 
 const NY = /new york|\bnyc\b|brooklyn|manhattan/i;
 const US = /united states|\busa?\b|\bu\.s\.|san francisco|bay area|los angeles|seattle|austin|boston|chicago|denver|miami|atlanta|dallas|washington,? d\.?c|salt lake|philadelphia|san diego|san jose|palo alto|mountain view|oakland|portland|charlotte|raleigh|nashville|phoenix|houston|, ?(ny|ca|wa|tx|ma|il|co|fl|ga|dc|ut|pa|or|nc|tn|az|nj|va)\b/i;
