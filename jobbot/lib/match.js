@@ -54,6 +54,16 @@ function salaryFromText(text = '') {
     }
   }
   if (out.length) return out;
+  // Currency as letters, before or after: "compensation: 85,000 - 120,000 EUR", "salary range (USD): 110K - 160K".
+  const code = '(USD|EUR|GBP|CAD|CHF|PLN|SEK|DKK)';
+  const named = new RegExp(String.raw`\b(?:salary|compensation|pay)\b[^.$£€\d]{0,60}?(?:\b${code}\b\)?)?\s*:?\s*${money}\s*(?:-|–|—|to)\s*${money}\s*${code}?`, 'gi');
+  for (const m of text.matchAll(named)) {
+    const currency = (m[1] || m[6])?.toUpperCase();
+    const num = (s) => Number(s.replace(/,/g, '')) * (m[3] || m[5] ? 1000 : 1);
+    const after = text.slice(m.index + m[0].length, m.index + m[0].length + 20);
+    if (currency && num(m[2]) >= 15000 && num(m[4]) >= num(m[2]) && !/month/i.test(after)) out.push({ min: num(m[2]), max: num(m[4]), currency, unit: 'year', label: '' });
+  }
+  if (out.length) return out;
   // A single figure, such as "salary starting at $95,000".
   const one = new RegExp(String.raw`\b(?:salary|compensation|pay|starting (?:at|from)|earn|base)\b[^.$£€]{0,60}([$£€])\s*${money}\s*(?:usd|gbp|eur)?\s*((?:\/|per |an )\s*(?:hour|hr))?`, 'gi');
   for (const m of text.matchAll(one)) {

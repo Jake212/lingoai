@@ -92,6 +92,7 @@ so keep them specific, especially for legal agreements and certifications.
 - Pay ranges must start at $120,000 or more and reach $130,000 (or start at $70 an hour). A job that would
   mean moving must reach above $180,000. If no pay is listed, the
   bot still applies, after jobs with known pay (`applyIfSalaryUnlisted`). Update the exchange rates under `usdPer` now and then.
+- To allow one job despite its pay, add its link to `approvedJobs` in your profile.
 - Jobs that ask for more than `maxOfficeDays` office days a week are skipped.
 - Privacy notices and "my information is true" statements are accepted only if `acceptPrivacyNotices` and
   `certifyTruthful` are on in your profile. Arbitration is always left to you.

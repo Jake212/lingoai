@@ -452,3 +452,16 @@ test('skips student and office manager jobs', () => {
   for (const title of ['Working Student - Corporate IT & Operations', 'Office Operations Manager - Paris', 'Operations Trainee']) assert.equal(classify({ title }), null, title);
   assert.ok(classify({ title: 'Merchant Risk Operations Manager' }));
 });
+test('reads pay when the currency is written as letters', () => {
+  const read = (t) => salaryFromText(t).map((r) => [r.min, r.max, r.currency]);
+  assert.deepEqual(read('Total compensation: 85,000 - 120,000 EUR The total'), [[85000, 120000, 'EUR']]);
+  assert.deepEqual(read('Miami base salary range (USD): 110K - 160K Washington base salary range(USD): 110K - 160K'), [[110000, 160000, 'USD'], [110000, 160000, 'USD']]);
+  assert.deepEqual(read('base salary range is between 34,083 - 38,750 PLN gross monthly'), []);
+  assert.deepEqual(read('We pay 40,000 - 50,000 merchants a day'), []);
+});
+test('an approved job skips the pay rules', async () => {
+  const job = { id: 1, board: 'x', company: 'X', title: 'Risk Manager', location: 'Miami, FL', text: '', url: 'https://x/1' };
+  const go = (approvedJobs) => run({ cfg, profile: { ...profile, approvedJobs }, submit: false, dir: '', ledger: new Ledger('/nonexistent'), sources: { greenhouse: async () => [job], salaryOf: async () => [{ min: 110000, max: 160000, currency: 'USD', unit: 'year' }] } });
+  assert.equal((await go()).planned.length, 0);
+  assert.equal((await go(['https://x/1'])).planned.length, 1);
+});

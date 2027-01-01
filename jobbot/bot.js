@@ -109,6 +109,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       if (!chosen.length && (perCompany[f.job.company] || 0) >= (f.job.kind === 'ashby' && cfg.ashbyLimits ? 1 : cfg.maxPerCompanyPerRun)) continue;
       let pay;
       try { pay = salaryCheck(await sources.salaryOf(f.job), cfg, f.job.location); } catch (e) { out.errors.push(`${f.job.title}: ${e.message}`); continue; }
+      if ((profile.approvedJobs || []).includes(f.job.url)) pay = { ok: true, top: pay.top }; // you said yes to this one despite its pay
       if (pay.unlisted && !f.last && !chosen.length) { queue.push({ ...f, last: true }); continue; } // jobs with known pay go first
       if (!pay.ok && !chosen.length) { if (/not listed|exchange/.test(pay.why)) out.unlisted.push({ job: f.job, why: pay.why }); continue; }
       f.job.payTop = pay.top;
