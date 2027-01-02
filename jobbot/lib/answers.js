@@ -141,6 +141,12 @@ function answer(label, p, job) {
   if (/^what time ?zone (do you live|are you)/i.test(q)) return p.timezone ? { text: p.timezone, pick: [/^(est|et|eastern)\b/i] } : null;
   if (/^please confirm your city, state and time zone/i.test(q)) return p.timezone ? { text: `${p.location}, ${p.state}, ${p.timezone}` } : null;
   if (/highest level of (completed )?education/i.test(q)) return p.education ? { text: p.education, pick: [new RegExp(`^${p.education.split(/\W/)[0]}\\b`, 'i')] } : null;
+  // Greenhouse's education section. Work history has the same date labels, so lib/apply.js adds the word Education.
+  const like = (s) => new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  if (/^school( name)?\W*$/i.test(q)) return p.school ? { text: p.school, search: p.school, pick: [like(p.school)] } : null;
+  if (/^degree\W*$/i.test(q)) return p.degree ? { text: p.degree, pick: [like(p.degree), new RegExp(`^${p.degree.split(/\W/)[0]}\\b`, 'i')] } : null;
+  if (/^(discipline|major|field of study)\W*$/i.test(q)) return p.major ? { text: p.major, pick: [new RegExp(`^${like(p.major).source}$`, 'i')] } : null;
+  if (/^education end date year\W*$/i.test(q)) return p.graduationYear ? { text: String(p.graduationYear) } : null;
   if (/(which|what).*\bstate\b.*(reside|live|located|based)/i.test(q)) return text(p.state);
   if (/which location are you applying/i.test(q)) return { pick: job.region === 'NY' ? [NY] : job.remote ? [/remote/i] : [] };
   if (/where do you (intend|plan) (to work|on working)/i.test(q)) return job.region === 'NY' || job.remote ? text(p.location) : null;

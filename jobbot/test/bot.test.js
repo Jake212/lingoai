@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const { classify, region, salaryFromText, salaryCheck } = require('../lib/match');
-const { answer } = require('../lib/answers');
+const { answer, choose } = require('../lib/answers');
 const { Ledger } = require('../lib/ledger');
 const { message } = require('../lib/report');
 const { run, logApplied, takeLock } = require('../bot');
@@ -537,4 +537,20 @@ test('ignores a lock left by a run that is gone, but not a live one', () => {
   takeLock(lock);
   assert.equal(fs.readFileSync(lock, 'utf8'), String(process.pid));
   assert.throws(() => takeLock(lock), /EEXIST/);
+});
+test('education answers come from the profile, and only for education fields', () => {
+  const me = { ...profile, school: 'University at Albany', degree: "Bachelor's Degree", major: 'Business Administration', graduationYear: 2011 };
+  const pick = (q, o) => o[choose(o, answer(q, me, usJob))];
+  assert.equal(pick('School', ['Albany State University', 'University at Albany - SUNY']), 'University at Albany - SUNY');
+  assert.equal(pick('Degree', ["Associate's Degree", "Bachelor's Degree"]), "Bachelor's Degree");
+  assert.equal(pick('Discipline', ['Business', 'Business Administration']), 'Business Administration');
+  assert.equal(answer('Education End date year', me, usJob).text, '2011');
+  assert.equal(answer('End date year', me, usJob), null); // could be a job
+  assert.equal(answer('School', profile, usJob), null);
+});
+test('looks through the whole list when typing hides the right Ashby choice', async () => {
+  const box = () => `<input role=combobox id=hb oninput="[...hl.children].forEach((o) => { o.hidden = !o.innerText.toLowerCase().includes(hb.value.toLowerCase()); })"><div id=hl>${['Company blog', 'Acme careers page'].map((o) => `<div role=option onclick="hv.value=this.innerText">${o}</div>`).join('')}</div><input type=hidden id=hv name=hear>`;
+  const { r, sent } = await viaForm('ashby', ashbyForm(field('h', 'How did you hear about Acme?', box())));
+  assert.equal(r.applied.length, 1, JSON.stringify([r.blocked, r.snags, r.errors]));
+  assert.equal(sent[0].get('hear'), 'Acme careers page');
 });

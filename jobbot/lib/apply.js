@@ -28,7 +28,8 @@ const describe = (el, mark = true) => {
   const title = heading?.innerText || '';
   const yesno = el.type === 'checkbox' && !!entry?.querySelector('.ashby-application-form-input-yesno');
   const consent = grouped && !!entry && /consent$/i.test(el.name);
-  const label = (consent ? 'Text message consent' : grouped ? title || group || own : el.tagName === 'SELECT' ? title || own : own || title).trim();
+  const dated = /^(start|end) date (month|year)/i.test(own) && el.closest('[class*=education]') ? 'Education ' : '';
+  const label = dated + (consent ? 'Text message consent' : grouped ? title || group || own : el.tagName === 'SELECT' ? title || own : own || title).trim();
   return {
     yesno, path: yesno || (entry && el.type === 'checkbox') ? entry.dataset.fieldPath : undefined,
     type: el.type, tag: el.tagName, name: el.name, id: el.id, own: own.trim(), label,
@@ -141,10 +142,19 @@ async function fillForm(page, { profile, job, resumePath, letterPath }) {
     } else if (f.combo) {
       if (a) {
         await el.click();
-        if (job.kind === 'ashby' || /location|city/i.test(label)) await el.type(a.text || '', { delay: 30 });
+        const typed = a.search || (job.kind === 'ashby' || /location|city/i.test(label) ? a.text : '');
+        if (typed) await el.type(typed, { delay: 30 });
         const options = page.locator(COMBO_ON_PAGE);
-        await options.first().waitFor({ timeout: 5000 }).catch(() => {});
-        const i = choose(await options.allInnerTexts(), a);
+        const pick = async () => {
+          await options.first().waitFor({ timeout: 5000 }).catch(() => {});
+          return choose(await options.allInnerTexts(), a);
+        };
+        let i = await pick();
+        if (i < 0 && typed && job.kind === 'ashby') { // our wording may have filtered out the right choice
+          await el.fill('');
+          await page.waitForTimeout(500);
+          i = await pick();
+        }
         if (i >= 0) { await options.nth(i).click(); done = true; } else await el.press('Escape');
       }
     } else if (f.id === 'location-input' && a?.text) { // Lever
