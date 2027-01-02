@@ -81,6 +81,8 @@ so keep them specific, especially for legal agreements and certifications.
   It doesn't wait for a CAPTCHA unless you gave it the job's link; after one on Ashby or Lever, other jobs
   there wait for another day. For anything left over, the daily email lists the job first, with its link, the issue and the cover letter,
   so you can apply by hand. Blocked jobs don't count toward the 7, and a run stops after 7 of them.
+- A frozen page is dropped after 4 minutes, a run stops picking jobs after 90 minutes, and a stuck run ends itself
+  after 3 hours, so it can't block the next day. Terminal shows each job as it goes.
 - If a submission can't be confirmed, it counts toward both limits, so it is never sent twice.
 - `companyLimits` holds limits employers have told you about, such as Robinhood's 3 per 90 days.
 - One application per company per run (`maxPerCompanyPerRun`), then that company goes to the back of the line for 14 days

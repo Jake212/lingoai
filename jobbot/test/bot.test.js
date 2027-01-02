@@ -8,7 +8,7 @@ const { classify, region, salaryFromText, salaryCheck } = require('../lib/match'
 const { answer } = require('../lib/answers');
 const { Ledger } = require('../lib/ledger');
 const { message } = require('../lib/report');
-const { run, logApplied } = require('../bot');
+const { run, logApplied, takeLock } = require('../bot');
 
 const cfg = { dailyLimit: 7, reapplyAfterDays: 30, maxPerCompanyPerRun: 99, maxSnagsPerRun: 20, maxBlockedPerRun: 7, minAnnual: 120000, minAnnualTop: 130000, relocateAbove: 180000, minHourly: 70, usdPer: { USD: 1 }, excludeCompanies: ['stripe'], greenhouseBoards: ['x'] };
 const profile = { firstName: 'Test', lastName: 'Person', email: 't@example.com', phone: '555', usCitizen: true, hispanic: false, disabled: false, race: 'black or african american', country: 'United States', location: 'New York',
@@ -508,4 +508,33 @@ test('respects a company limit on applications', async () => {
   const jobs = ['Robinhood', 'Other'].map((company, id) => ({ id, board: 'x', company, title: 'Credit Manager', location: 'New York', text: '', url: `u${id}` }));
   const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, companyLimits: { robinhood: { max: 3, days: 90 } } }, profile, submit: false, dir: '', ledger: new Ledger('/nonexistent', now, earlier), sources: { greenhouse: async () => jobs, salaryOf: async () => [] } });
   assert.deepEqual(r.planned.map((x) => x.job.company), ['Other']);
+});
+test('a frozen page is given up on, and the next job still goes out', async () => {
+  const freeze = '<script>setTimeout(() => { for (;;); }, 300)</script>';
+  const srv = http.createServer((q, s) => {
+    s.setHeader('content-type', 'text/html');
+    if (q.url.startsWith('/confirmation')) return s.end('Thank you for applying');
+    if (q.url.startsWith('/frozen')) return s.end(`Please wait${freeze}`);
+    s.end(q.url === '/1' ? form('') + freeze : q.url === '/2' ? form('').replace('/confirmation', '/frozen') : form(''));
+  }).listen(0);
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jb-'));
+  fs.writeFileSync(path.join(dir, 'cv.pdf'), 'x');
+  const jobs = [1, 2, 3].map((id) => ({ id, board: 'x', company: `Co ${id}`, title: 'Credit Manager', location: 'New York', text: '', url: `${base}/${id}`, applyUrl: `${base}/${id}` }));
+  const ledger = new Ledger(path.join(dir, 'l.json'));
+  try {
+    const r = await run({ cfg: { ...cfg, applyIfSalaryUnlisted: true, maxFormSeconds: 12 }, profile, ledger, submit: true, dir, humanWaitMs: 600000,
+      sources: { greenhouse: async () => jobs, salaryOf: async () => [] }, launch: () => require('playwright').chromium.launch() });
+    assert.deepEqual(r.applied.map((x) => x.job.id), [3], JSON.stringify(r.blocked));
+    assert.match(r.blocked.find((b) => b.job.id === 1).why, /stopped responding.*Not sent/);
+    assert.match(r.blocked.find((b) => b.job.id === 2).why, /froze after/);
+    assert.equal(ledger.rows.find((x) => x.company === 'Co 2').status, 'unconfirmed'); // may have been sent, so never retried
+  } finally { srv.close(); }
+});
+test('ignores a lock left by a run that is gone, but not a live one', () => {
+  const lock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jb-')), 'run.lock');
+  fs.writeFileSync(lock, '99999999');
+  takeLock(lock);
+  assert.equal(fs.readFileSync(lock, 'utf8'), String(process.pid));
+  assert.throws(() => takeLock(lock), /EEXIST/);
 });

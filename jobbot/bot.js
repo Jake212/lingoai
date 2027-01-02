@@ -4,7 +4,7 @@ const path = require('path');
 const { classify, region, salaryCheck, needsMove } = require('./lib/match');
 const { Ledger, keyOf } = require('./lib/ledger');
 const { answer, officeDays } = require('./lib/answers');
-const { applyTo, survey, Snag } = require('./lib/apply');
+const { applyTo, survey, within, Snag, Stuck } = require('./lib/apply');
 const { pool } = require('./lib/sources');
 const { writeLetter } = require('./lib/letter');
 const { message, email } = require('./lib/report');
@@ -39,7 +39,8 @@ async function logApplied(links, ledger, sources, cfg = {}) {
   }
 }
 
-async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [], humanWaitMs = 0, asks = {} }) {
+async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLetter, links = [], humanWaitMs = 0, asks = {}, log = () => {} }) {
+  const started = Date.now();
   const out = { submit, limit: cfg.dailyLimit, applied: [], blocked: [], planned: [], snags: [], unlisted: [], leads: [], skipped: [], errors: [] };
   // Links you give are your choice, so they skip the role, salary and per-company filters.
   const chosen = links.map(parseLink);
@@ -93,10 +94,11 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   const fresh = fits.filter((f) => !f.recent);
   const rested = fits.filter((f) => f.recent);
   const queue = [...fresh];
+  log(`Found ${fits.length} jobs that fit. Checking them one at a time.`);
 
   const addLetter = async (entry, family) => {
     if (!makeLetter) return;
-    try { entry.letter = await makeLetter(entry.job, family); } catch (e) { out.errors.push(`Cover letter for ${entry.job.title}: ${e.message}`); }
+    try { entry.letter = await within(60000, makeLetter(entry.job, family), 'took too long'); } catch (e) { out.errors.push(`Cover letter for ${entry.job.title}: ${e.message}`); }
   };
   const perCompany = {};
   const waiting = []; // never opened, so they don't use up any limit
@@ -106,6 +108,11 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
     if (!browser || browser.isConnected?.() === false) browser = await launch();
     return browser;
   };
+  const dropBrowser = async () => {
+    const old = browser;
+    browser = null;
+    if (old) await within(10000, old.close()).catch(() => {});
+  };
   let opened = 0;
   try {
     for (let i = 0; i < queue.length || rested.length; i++) {
@@ -113,6 +120,7 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       const f = queue[i];
       const used = submit ? ledger.countToday() : out.planned.length;
       if (used >= cfg.dailyLimit || out.blocked.length >= cfg.maxBlockedPerRun) break;
+      if (Date.now() - started > (cfg.maxRunMinutes || 90) * 60000) { out.errors.push('Stopped early: the run reached its time limit'); break; }
       if (!chosen.length && (perCompany[f.job.company] || 0) >= (f.job.kind === 'ashby' && cfg.ashbyLimits ? 1 : cfg.maxPerCompanyPerRun)) continue;
       if (paused.has(f.job.kind)) continue;
       let pay;
@@ -132,8 +140,11 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
         if (opened >= (cfg.maxFormsReadPerRun || 30)) continue;
         opened++;
         try {
-          asks[f.job.url] = await survey(await openBrowser(), f.job);
-        } catch (e) { out.errors.push(`${f.job.title}, ${f.job.company}: ${e.message.split('\n')[0]}`); continue; }
+          log(`Reading the questions: ${f.job.title}, ${f.job.company}`);
+          asks[f.job.url] = await within(120000, survey(await openBrowser(), f.job));
+        } catch (e) {
+          if (e instanceof Stuck) await dropBrowser();
+          out.errors.push(`${f.job.title}, ${f.job.company}: ${e.message.split('\n')[0]}`); continue; }
       }
       try {
         const asked = (viaForm ? asks[f.job.url] : await sources.requiredQuestions?.(f.job)) || [];
@@ -149,18 +160,23 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
       await addLetter(entry, f.resume);
       if (!submit) { out.planned.push(entry); continue; }
       let row;
+      log(`Applying: ${f.job.title}, ${f.job.company}`);
       try {
-        const r = await applyTo(await openBrowser(), { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, blockerWaitMs: chosen.length ? humanWaitMs : 0, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
+        const r = await applyTo(await openBrowser(), { profile, job: f.job, resumePath: path.resolve(dir, cv.file), letterPath: entry.letter, humanWaitMs, blockerWaitMs: chosen.length ? humanWaitMs : 0, formMs: cfg.maxFormSeconds && cfg.maxFormSeconds * 1000, shotPath: path.join(dir, `result-${f.job.id}.png`) }, () => { row = ledger.start(f.job, cv.name); });
         ledger.finish(row, r.status);
+        log(`  ${r.status === 'applied' ? 'Applied' : 'Not finished. It will be in your email'}`);
+        if (r.stuck) await dropBrowser();
         if (r.captcha && viaForm && !chosen.length) { paused.add(f.job.kind); r.why += ' The bot left other jobs on the same form system for another day.'; }
         (r.status === 'applied' ? out.applied : out.blocked).push({ ...entry, why: r.why || entry.why });
       } catch (e) {
         if (row) ledger.finish(row, 'unconfirmed');
         else perCompany[f.job.company]--;
+        log(`  Not finished: ${e.message.split('\n')[0]}`);
+        if (e instanceof Stuck) await dropBrowser();
         out.blocked.push({ ...entry, why: `${e instanceof Snag ? e.message : `unexpected error: ${e.message.split('\n')[0]}`}${row ? '' : '. Not sent. The bot will try again next run, so if you apply yourself, log it first.'}` });
       }
     }
-  } finally { await browser?.close(); }
+  } finally { await dropBrowser(); }
   // Closest to ready first.
   const listed = {};
   const shown = waiting.sort((a, b) => a.open - b.open)
@@ -172,12 +188,29 @@ async function run({ cfg, profile, ledger, sources, submit, dir, launch, makeLet
   return out;
 }
 
+// Two runs at once could exceed the limit. A lock left by a run that no longer exists is ignored.
+function takeLock(lock) {
+  try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); } catch (e) {
+    const pid = e.code === 'EEXIST' && Number(fs.readFileSync(lock, 'utf8'));
+    if (!pid) throw e;
+    try { process.kill(pid, 0); } catch (gone) { if (gone.code === 'ESRCH') { fs.writeFileSync(lock, String(process.pid)); return; } }
+    throw e;
+  }
+}
+
 async function main() {
   const dir = path.join(__dirname, 'private');
   try { process.loadEnvFile(path.join(dir, '.env')); } catch { /* email settings are optional */ }
   const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
   const lock = path.join(dir, 'run.lock');
-  fs.closeSync(fs.openSync(lock, 'wx')); // two runs at once could exceed the limit
+  takeLock(lock);
+  // Last resort: a stuck run must never block tomorrow's.
+  const hours = 3;
+  setTimeout(async () => {
+    fs.rmSync(lock, { force: true });
+    await within(60000, email({ subject: 'Job bot: run stopped', text: `The run was stuck, so it was stopped after ${hours} hours. Anything already sent is in private/ledger.json. The next run starts as usual.` })).catch(() => {});
+    process.exit(1);
+  }, hours * 3600000).unref();
   try {
     if (process.argv.includes('--applied')) {
       await logApplied(process.argv.filter((a) => a.startsWith('https://')), new Ledger(path.join(dir, 'ledger.json')), require('./lib/sources'), read(path.join(__dirname, 'config.json')));
@@ -197,23 +230,23 @@ async function main() {
     const asks = fs.existsSync(asksFile) ? read(asksFile) : {};
     const out = await run({
       cfg: read(path.join(__dirname, 'config.json')), profile: read(path.join(dir, 'profile.json')),
-      ledger: new Ledger(path.join(dir, 'ledger.json'), Date.now, earlier), sources: require('./lib/sources'), submit, dir, makeLetter, asks, humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
+      ledger: new Ledger(path.join(dir, 'ledger.json'), Date.now, earlier), sources: require('./lib/sources'), submit, dir, makeLetter, asks, log: (s) => console.log(`${new Date().toLocaleTimeString('en-US')}  ${s}`), humanWaitMs: process.argv.includes('--show') ? 600000 : 0, links: process.argv.filter((a) => a.startsWith('https://')),
       launch: () => chromium.launch({ headless: !process.argv.includes('--show') }),
     });
     fs.writeFileSync(asksFile, JSON.stringify(asks, null, 2));
-    await printer?.close();
+    if (printer) await within(10000, printer.close()).catch(() => {});
     const msg = message(out);
     const { text } = msg;
     fs.writeFileSync(path.join(dir, `report-${new Date().toLocaleDateString('en-CA')}-${Date.now()}.txt`), text);
     console.log(text);
     const sent = await email(msg);
     if (!sent) console.log('No email sent: JOBBOT_SMTP_USER and JOBBOT_SMTP_PASS are not set.');
-  } finally { fs.unlinkSync(lock); }
+  } finally { fs.rmSync(lock, { force: true }); }
 }
 
-module.exports = { run, logApplied };
+module.exports = { run, logApplied, takeLock };
 if (require.main === module) {
-  main().catch(async (e) => {
+  main().then(() => process.exit(0), async (e) => {
     const text = `The run stopped early. Anything already sent is in private/ledger.json.\n\n${e.message}`;
     if (e.code !== 'EEXIST') await email({ subject: 'Job bot: run failed', text }).catch(() => {});
     console.error(e.code === 'EEXIST' ? 'Another run is active (or crashed). If none is running, delete private/run.lock.' : e);

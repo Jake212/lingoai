@@ -3,7 +3,15 @@ const fs = require('fs');
 const { answer, choose } = require('./answers');
 
 class Snag extends Error {}
+class Stuck extends Snag {} // the page froze, so the browser needs replacing
 class Wiped extends Snag {} // the page cleared answers we had typed; worth another try
+
+// A frozen page can leave a browser call waiting forever, so nothing waits without a limit.
+function within(ms, promise, what = 'the page stopped responding') {
+  let timer;
+  promise.catch(() => {}); // it may still fail after we stopped waiting
+  return Promise.race([promise, new Promise((_, no) => { timer = setTimeout(() => no(new Stuck(what)), ms); })]).finally(() => clearTimeout(timer));
+}
 
 const CONTROLS = 'input:not([type=hidden]):not([type=submit]):not([type=button]), textarea, select';
 
@@ -72,7 +80,7 @@ async function survey(browser, job) {
       if (f.required && (f.shown || f.yesno || f.type === 'file') && !(f.type === 'file' && KINDS.resume.test(`${f.id} ${f.name} ${label}`))) asked.add(label || 'an unlabelled required question');
     }
     return [...asked];
-  } finally { await page.close().catch(() => {}); }
+  } finally { await within(5000, page.close()).catch(() => {}); }
 }
 
 async function openForm(page, url, reload = false) {
@@ -169,8 +177,8 @@ const captchaShown = (page) => page.locator('iframe[src*="hcaptcha"][title*="cha
 // humanWaitMs: how long to wait for an emailed code. blockerWaitMs: the same for CAPTCHAs and refused forms.
 // beforeSubmit runs just before the click, so the ledger knows even if we crash after it.
 async function applyTo(browser, opts, beforeSubmit) {
-  const page = await browser.newPage();
-  try {
+  const page = await within(30000, browser.newPage());
+  const prepare = async () => {
     let uploads;
     for (let tries = 1; !uploads; tries++) {
       await openForm(page, opts.job.applyUrl, tries > 1);
@@ -183,13 +191,19 @@ async function applyTo(browser, opts, beforeSubmit) {
     await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
     const submit = page.getByRole('button', { name: /submit( application)?/i });
     if (await submit.count() !== 1) throw new Snag('could not identify the submit button');
+    return submit;
+  };
+  try {
+    const submit = await within(opts.formMs || 240000, prepare());
     beforeSubmit();
-    await submit.click();
+    await within(40000, submit.click());
+    let frozen = 0;
     let deadline = Date.now() + 20000;
     let human = null;
     while (Date.now() < deadline) {
       if (/confirmation|\/thanks\b/i.test(page.url())) return { status: 'applied' };
-      const body = await page.locator('body').innerText().catch(() => '');
+      const body = await within(5000, page.locator('body').innerText()).then((t) => { frozen = 0; return t; }, (e) => { if (e instanceof Stuck) frozen++; return ''; });
+      if (frozen >= 3) break;
       if (/thank you for (applying|your application)|application (has been |was )?(successfully )?(received|submitted)/i.test(body)) return { status: 'applied' };
       // The site said no, so nothing was sent. Not retried automatically.
       const refused = body.match(/(your form needs corrections|we couldn.t submit your application|there was a problem verifying this submission)[\s\S]{0,200}/i);
@@ -200,7 +214,7 @@ async function applyTo(browser, opts, beforeSubmit) {
         deadline = Date.now() + opts.blockerWaitMs;
       }
       if (!human) {
-        if (await captchaShown(page)) human = 'a CAPTCHA';
+        if (await within(5000, captchaShown(page)).catch(() => 0)) human = 'a CAPTCHA';
         else if (/(security|verification) code/i.test(body)) human = 'a code it emailed you';
         const captcha = human === 'a CAPTCHA';
         const wait = captcha ? opts.blockerWaitMs : opts.humanWaitMs;
@@ -213,11 +227,12 @@ async function applyTo(browser, opts, beforeSubmit) {
       await page.waitForTimeout(500).catch(() => {});
       if (page.isClosed()) break;
     }
+    if (frozen) return { status: 'unconfirmed', stuck: true, why: 'the page froze after the bot pressed submit; check your email before retrying' };
     if (human) return { status: 'unconfirmed', why: `the site wanted ${human}, and I did not see it finish; check your email before retrying` };
     return { status: 'unconfirmed', why: 'no confirmation page appeared; check your email before retrying' };
   } finally {
-    if (opts.shotPath) await page.screenshot({ path: opts.shotPath, fullPage: true }).catch(() => {});
-    await page.close().catch(() => {});
+    if (opts.shotPath) await within(15000, page.screenshot({ path: opts.shotPath, fullPage: true })).catch(() => {});
+    await within(5000, page.close()).catch(() => {});
   }
 }
-module.exports = { applyTo, survey, Snag };
+module.exports = { applyTo, survey, within, Snag, Stuck };
